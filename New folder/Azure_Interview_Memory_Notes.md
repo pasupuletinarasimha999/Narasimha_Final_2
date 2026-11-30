@@ -22,6 +22,15 @@
 | Standard Load Balancer | Frontend + backend pool + probe + rule + optional outbound rule |
 | Application Gateway | Subnet + frontend + listener + rule + backend settings + pool + probe |
 | WAF | Policy + mode + managed rules + custom rules + association |
+| App Service subnet security | Integration OUT + delegated subnet / PE IN + NSG policies |
+| Front Door | Profile + endpoint + route + origin group + origin + domain |
+| Azure DNS Private Resolver | Inbound IP + outbound subnet + ruleset + VNet links |
+| ExpressRoute | GatewaySubnet + ER gateway + circuit + private peering + connection |
+| Site-to-Site VPN | GatewaySubnet + VPN gateway + LNG + connection + PSK |
+| Azure Firewall | Firewall subnet + IP + policy + rule collection groups + UDR |
+| Service Bus | Namespace + queue OR topic + subscription + filter + client |
+| Event Grid | Event source + topic + event subscription + filter + handler |
+| Event Hubs | Namespace + hub + partitions + consumer group + consumer + checkpoint |
 
 ---
 
@@ -848,6 +857,915 @@ Mode             : Prevention
 | WAF detection vs prevention? | Log only vs enforce blocking. |
 | App Gateway 502? | Start with backend health, DNS, probe, connectivity, TLS and host header. |
 
+
+---
+
+## 19. App Service — integration subnet vs private endpoint subnet
+
+**Memory:** Integration = OUT; Private Endpoint = IN. Both are independent; both may be required for one app.
+
+| | VNet integration subnet | Private endpoint subnet |
+|---|---|---|
+| Purpose | App Service initiates connections to VNet, peered VNet, on-prem or private PaaS | Clients initiate connections to a PaaS resource over its private IP |
+| Example | App → Key Vault / Storage | VM / App Gateway → App Service |
+| Subnet | `snet-app-integration` — `10.1.1.0/26` | `snet-pe` — `10.1.2.0/24` |
+| Delegation | `Microsoft.Web/serverFarms` (regional App Service integration) | No incompatible service delegation; enable PE network policies as required |
+| IP | App workers consume addresses from integration subnet | PE NIC receives private IP |
+| NSG | Outbound rules for app-initiated traffic | Inbound rules for clients reaching PE, when PE NSG policies enabled |
+| UDR | Controls traffic routed into VNet by app | Enable PE route-table policies when overriding PE routes for inspection |
+
+- Integration subnet: /28 minimum for existing subnet in supported configurations; /26 or larger recommended for scaling. Plan worker scaling and temporary extra IP consumption during upgrades.
+- App Service cannot use the same subnet for its VNet integration and PE. A PE subnet can host multiple private endpoints; it need not be one subnet per service.
+- VNet integration does not make the app private inbound. A PE does not give the app outbound VNet access.
+
+### Portal configuration
+
+1. VNet → Subnets → Add → `snet-app-integration` → address range → delegate to `Microsoft.Web/serverFarms` → Save.
+2. VNet → Subnets → Add → `snet-pe` → address range → no delegation → set PE network policy for NSG if filtering is required.
+3. App Service → Networking → VNet integration → Add → select VNet and integration subnet.
+4. App Service → Networking → Private endpoints → Add → subresource `sites` → PE subnet → integrate with `privatelink.azurewebsites.net` → approve if necessary.
+5. App Service → Networking → Public network access → Disable if private-only ingress required. Include SCM private DNS record for private deployment access.
+6. For private downstream services, create their own PEs, DNS records and permissions; enable all-traffic routing (Route All / outbound routing) if internet egress must also follow the integration subnet routes.
+
+### NSG configuration example
+
+```text
+VNet:                    10.1.0.0/16
+Application Gateway:     10.1.0.0/24
+App integration subnet:  10.1.1.0/26
+App Service PE:          10.1.2.5
+Key Vault PE:            10.1.2.6
+Storage Blob PE:         10.1.2.7
+```
+
+Portal → Network security groups → Create → Inbound / Outbound security rules → Add → NSG → Subnets → Associate (or select NSG on VNet subnet).
+
+| NSG | Direction / priority | Source → destination | Port / action |
+|---|---|---|---|
+| nsg-integration | Outbound 100 | 10.1.1.0/26 → 10.1.2.6, 10.1.2.7 | TCP 443 Allow |
+| nsg-integration | Outbound 110 | 10.1.1.0/26 → custom DNS / resolver IP, if used | UDP/TCP 53 Allow |
+| nsg-integration | Outbound 400 | 10.1.1.0/26 → other destinations | Deny only after required dependencies allowed |
+| nsg-pe | Inbound 100 | 10.1.0.0/24 → 10.1.2.5 | TCP 443 Allow |
+| nsg-pe | Inbound 110 | 10.1.1.0/26 → 10.1.2.6, 10.1.2.7 | TCP 443 Allow |
+| nsg-pe | Inbound 400 | Any → protected PE IPs | Deny |
+
+- PE subnet → Network policy for private endpoints → enable Network security groups (or both NSG + route tables). Otherwise the NSG does not filter PE traffic.
+- NSGs are stateful; allowed request automatically permits its response. Integration subnet inbound NSG is not an inbound firewall for App Service.
+- Preserve required platform, DNS, deployment, monitoring and application dependencies before adding outbound deny. NSGs use IPs/service tags, not arbitrary FQDNs. RBAC is still required at Key Vault/Storage.
+
+```text
+Client → App Gateway → App PE → App Service
+                                   ↓ outbound
+                           Integration subnet
+                                   ↓
+                           Key Vault / Blob PE
+```
+
+## 20. Azure Front Door (AFD)
+
+**Memory:** Profile → Endpoint → Route → Origin Group → Origin; Domain + TLS + WAF optional/configured as needed.
+
+| | Front Door Standard/Premium | Application Gateway v2 |
+|---|---|---|
+| Scope | Global edge HTTP(S) reverse proxy | Regional HTTP(S) reverse proxy in VNet |
+| Entry | Public anycast edge | Public or private regional frontend IP |
+| Use | Multi-region failover, edge TLS, caching, acceleration, global WAF | Regional private/public ingress, VNet backend routing, WAF |
+| Subnet | No customer frontend subnet required | Dedicated Application Gateway subnet |
+| Private origin | Premium Private Link for supported origin types | VNet-reachable private backend |
+
+**Why both?** AFD handles global ingress; App Gateway handles regional ingress. Can use AFD alone for supported origins or AFD → regional App Gateways → apps. Restrict direct origin access using supported Private Link or public origin access controls (AzureFrontDoor.Backend service tag + validate `X-Azure-FDID` where applicable).
+
+### Step 1 — Create profile and endpoint
+
+Portal → Front Door and CDN profiles → Create → Azure Front Door → Custom create (or Quick create for simple configuration).
+
+| Field | Example / meaning |
+|---|---|
+| Subscription / RG | `rg-global-web` |
+| Profile name | `afd-prod` |
+| Tier | Standard (delivery, caching, custom WAF rules); Premium (managed WAF rules, supported Private Link origins, advanced security) |
+| Endpoint name | `web-prod` — Azure generates endpoint hostname |
+| Origin type / host | Quick create may ask for App Service, custom host, etc. |
+| Caching / WAF | Enable as required; configure security policy and route |
+
+AFD is global; origin resources have regions. A profile can host multiple endpoints.
+
+### Step 2 — Create origin group and origins
+
+Front Door profile → Origin groups → Add → `og-web` → Add an origin.
+
+| Origin group setting | Meaning |
+|---|---|
+| Name | Logical pool of backends |
+| Session affinity | Stick a client to an origin when necessary |
+| Health probes | HTTPS / HEAD or GET / `/health` / interval; endpoint must respond successfully |
+| Sample size / successful samples | Number of recent probes and success threshold used to determine health |
+| Additional latency | Allowed latency difference in milliseconds for eligible origins |
+| Origins | Origin endpoints with priority, weight, host and ports |
+
+| Origin field | Example |
+|---|---|
+| Name / type | `origin-us` / App Service or custom |
+| Host name | `web-us.azurewebsites.net` |
+| Origin host header | `web-us.azurewebsites.net` (backend expected HTTP Host) |
+| HTTP/HTTPS ports | 80 / 443 |
+| Certificate subject name validation | Enabled; backend TLS certificate must match origin hostname |
+| Priority | 1 = primary; 2 = failover, when priority 1 unavailable |
+| Weight | 1000; distributes eligible traffic between origins of same priority/latency eligibility |
+| Enabled | Yes |
+| Private Link | Premium only, supported origin; select target, region, subresource, approve connection at origin |
+
+Add `origin-eu` using `web-eu.azurewebsites.net`, priority 1 for active-active or 2 for failover.
+
+**Origin selection:** Healthy → lowest numeric priority → latency eligibility → weight. Session affinity may keep existing clients on selected healthy origins.
+
+### Step 3 — Create route (mandatory to carry traffic)
+
+Front Door manager → endpoint → Add route:
+
+```text
+Name:                     route-web
+Endpoint:                 web-prod
+Domains:                  default endpoint domain (and custom domains later)
+Patterns to match:        /*
+Accepted protocols:       HTTP, HTTPS
+Redirect HTTP to HTTPS:   Enabled
+Origin group:             og-web
+Forwarding protocol:      HTTPS only
+Origin path:              blank unless rewrite/prefix required
+Caching:                  enabled only for suitable cacheable content
+Rule sets:                optional URL/header processing
+```
+
+**Which URL?** Front Door profile → Overview / Front Door manager → endpoint hostname, e.g. `https://web-prod-<generated-suffix>.z01.azurefd.net/`. Copy actual generated URL; don't construct it manually. Origin URL is not the intended public entry once AFD configured.
+
+### BGP / anycast / latency — interview answer
+
+- BGP chooses network routes to IP prefixes; it cannot select healthy HTTP origins by URL, terminate TLS, cache content or apply WAF rules.
+- AFD announces shared edge IP prefixes using anycast; internet routing takes the client to an appropriate nearby edge. The edge then proxies HTTP to the selected origin; origin selection is separate from BGP.
+- Direct access can also use BGP and edge routers, but if destination is a US server, the TCP/TLS session typically spans the long distance to the US. AFD terminates client connections at an edge and uses Microsoft's backbone and reusable origin connections.
+
+| Illustrative India → US case | Direct | Through AFD |
+|---|---|---|
+| Client connection RTT | ~200 ms to US | ~20 ms to nearby edge |
+| TCP + TLS | Long-distance handshake RTTs | Short edge handshake RTTs; separate origin connection |
+| Dynamic request | Travels to US origin | Still travels to US if that origin selected; backbone/connection reuse may help |
+| Cached response | US origin or other cache | Can be served at edge, avoiding origin trip |
+| Origin failure | App/DNS must handle | AFD health probes and origin failover |
+
+Numbers are illustrative, not measured or guaranteed. AFD cannot eliminate distance for uncached origin requests; it may add overhead for clients already close to origin.
+
+### Step 4 — Custom domain
+
+Front Door profile → Domains → Add → `www.contoso.com` → select DNS management type → AFD-managed certificate or BYOC (Key Vault certificate where supported).
+
+1. Copy validation TXT **record name and value** from domain validation screen (not a TXT file).
+2. Public authoritative DNS → add TXT such as `_dnsauth.www` = generated validation token → wait for Approved.
+3. Public DNS → add CNAME `www` → actual `*.azurefd.net` endpoint hostname.
+4. Front Door → Domains → associate custom domain with endpoint and route → ensure HTTPS certificate deployed.
+5. Test `https://www.contoso.com`. For root/apex domain use supported alias/flattening method rather than ordinary CNAME at apex.
+
+**Memory:** TXT proves ownership; CNAME directs traffic; association tells AFD which route serves the domain; certificate enables TLS.
+
+## 21. Azure DNS and Private DNS zones
+
+### Record types
+
+| Type | Purpose / example |
+|---|---|
+| A | Name → IPv4: `app` → 10.1.1.4 |
+| AAAA | Name → IPv6 |
+| CNAME | Alias → another DNS hostname |
+| MX | Mail exchanger + preference (lower preferred) |
+| TXT | Verification, SPF, arbitrary text |
+| NS | Authoritative name servers / delegation (public DNS) |
+| SOA | Zone authority and administrative metadata |
+| PTR | Reverse IP → hostname in reverse lookup zone |
+| SRV | Service target + port + priority + weight |
+| CAA | Which certificate authorities can issue certificates (public DNS) |
+
+Record support differs between Azure DNS public and private zones. Private DNS zones are Azure resources, not subnets or VNets; VNet links control visibility to Azure-provided DNS.
+
+### Create private DNS zone → record → VNet link
+
+1. Portal → Private DNS zones → Create → Subscription + RG + zone name `privatelink.blob.core.windows.net` → Review + create (global resource).
+2. Zone → Recordsets → Add → Name `ktclusterstorage` → Type A → TTL e.g. 300 seconds → IP `10.2.2.5` → Save.
+3. Zone → Virtual network links → Add → link name `link-vnet-a` → select subscription + VNet-A → auto registration Disabled for PE zone → Create.
+4. Prefer PE → DNS configuration → private DNS zone group: associates PE with zone and manages relevant A records automatically. Do not create a duplicate manual record for the same PE.
+
+### Peered VNet example
+
+```text
+VNet-A: 10.2.0.0/16     Storage blob PE: 10.2.2.5
+VNet-B: 10.3.0.0/16     VM-B: 10.3.1.4
+VNet-A ↔ VNet-B: peering, virtual network access enabled
+Zone: privatelink.blob.core.windows.net
+A record: ktclusterstorage → 10.2.2.5
+```
+
+- VNet peering provides network reachability; it does not share private DNS zone links automatically.
+- If both VNets use Azure-provided DNS, link the zone to **both** VNets (or use central resolver architecture below).
+- VM-B resolves the normal storage FQDN `ktclusterstorage.blob.core.windows.net` → public CNAME to `ktclusterstorage.privatelink.blob.core.windows.net` → private A record `10.2.2.5`.
+- VM-B then connects over peering to 10.2.2.5:443; PE connects to Storage via Private Link. Storage authentication/RBAC remains separate.
+- If zone only linked to A, B may resolve public IP or fail depending on DNS configuration; peering alone does not fix it. If custom DNS configured, forward relevant queries to a resolver that can see zone.
+
+```text
+nslookup ktclusterstorage.blob.core.windows.net
+Test-NetConnection ktclusterstorage.blob.core.windows.net -Port 443
+```
+
+**Remember:** Azure-provided DNS `168.63.129.16` is a platform virtual IP, not a DNS server that on-prem clients can directly query over VPN/ER.
+
+## 22. Azure DNS Private Resolver — hybrid DNS
+
+**Memory:** On-prem → INBOUND endpoint; Azure → OUTBOUND endpoint + forwarding ruleset. Resolver changes DNS resolution, not application packet routing.
+
+### Step 1 — Create resolver
+
+Portal → DNS private resolvers → Create:
+
+```text
+Subscription / RG:  rg-network-hub
+Name:               dnspr-hub
+Region:             same region as hub VNet
+Virtual network:    vnet-hub (10.0.0.0/16)
+```
+
+Managed DNS service; no DNS VM required. Prepare two dedicated subnets (one per endpoint), delegate to `Microsoft.Network/dnsResolvers`:
+
+```text
+snet-dns-in:   10.0.10.0/28
+snet-dns-out:  10.0.11.0/28
+```
+
+/28 minimum for each endpoint, up to /24 per supported subnet range. No unrelated workloads; cannot reuse a subnet for multiple endpoints.
+
+### On-prem → Azure private service (inbound)
+
+1. DNS private resolver → Inbound endpoints → Add:
+   - Name `in-hub`, subnet `snet-dns-in`, IP allocation Static/Dynamic; use static IP e.g. `10.0.10.4` for stable conditional forwarder.
+2. Private DNS zone `privatelink.blob.core.windows.net` → Virtual network links → Add → **vnet-hub** (resolver VNet). Zone may exist in another RG/subscription; link is what matters.
+3. Zone → A record `ktclusterstorage` → storage PE IP `10.2.2.5` (prefer automatic PE DNS zone group).
+4. Ensure ExpressRoute private peering **or** S2S VPN provides connectivity from on-prem to resolver inbound IP and separately to storage PE. Allow UDP and TCP 53 to inbound IP, TCP 443 to PE; verify routing/firewalls/peering.
+5. On-prem DNS (e.g. Windows DNS Manager → Conditional Forwarders → New Conditional Forwarder) → zone `blob.core.windows.net` → master IP `10.0.10.4` → Save. Use public service suffix for Azure PE resolution; repeat for other required service suffixes.
+
+```text
+On-prem client → On-prem DNS → VPN/ER → Inbound endpoint 10.0.10.4
+                                            ↓
+                                 Azure DNS → linked private zone
+                                            ↓
+                                  answer: 10.2.2.5
+On-prem client → VPN/ER → Storage PE 10.2.2.5:443 (separate data flow)
+```
+
+**Same VNet required?** A private DNS zone does not live inside a VNet. Link it to the resolver's VNet for direct resolution through that inbound endpoint. PE can be in another reachable VNet; no need to colocate the PE or zone resource with resolver. A separate resolver/forwarding path is also possible.
+
+### Azure → on-prem DNS (outbound)
+
+1. DNS private resolver → Outbound endpoints → Add → name `out-hub` → `snet-dns-out` (dedicated delegated subnet). No inbound listener IP to configure on an outbound endpoint.
+2. Portal → DNS forwarding rulesets → Create:
+   - Subscription, RG, name `rules-hub`, region same as outbound endpoint.
+   - Select DNS private resolver `dnspr-hub` and outbound endpoint `out-hub` (may be shown as outbound endpoint selection directly).
+3. Ruleset → Rules → Add:
+
+```text
+Rule name:       corp-onprem
+Domain name:     corp.contoso.com.   (DNS suffix, trailing dot where required)
+Destination IP:  172.16.10.10       (on-prem DNS)
+Destination port:53
+Second target:   172.16.10.11:53     (optional redundant DNS server)
+Rule state:      Enabled
+```
+
+4. Ruleset → Virtual network links → Add → link VNet(s) whose Azure-provided DNS queries should use these rules (hub and/or spokes as designed).
+5. Ensure outbound subnet has reachability to on-prem DNS via ER/VPN; allow UDP/TCP 53; on-prem DNS must host/resolve `corp.contoso.com`.
+
+```text
+Azure VM → Azure-provided DNS → linked ruleset (corp.contoso.com.)
+         → outbound endpoint → VPN/ER → on-prem DNS → 172.16.20.5
+Azure VM → VPN/ER → 172.16.20.5 (application traffic)
+```
+
+**Ruleset link ≠ private zone link.** Zone link exposes zone records; ruleset link enables conditional forwarding. If a VNet uses custom DNS, the ruleset is not automatically applied to those custom DNS queries; configure forwarding explicitly.
+
+### 100 spokes + 20 zones: central DNS architecture
+
+| Approach | Configuration count (illustrative) |
+|---|---|
+| Directly link each zone to each spoke | 100 × 20 = 2,000 zone links |
+| Hub resolver + spoke custom DNS | 20 hub zone links + 100 spoke DNS settings; no 2,000 links |
+| Hub resolver + distributed forwarding | 20 hub zone links + 100 spoke ruleset links + approximately 20 forwarding rules for zone suffixes (plus any required on-prem suffixes) |
+
+**Option A — centralized custom DNS:** Link all 20 zones to hub VNet → configure each spoke VNet DNS server to hub inbound endpoint IP → peer/routably connect spokes to hub → renew DHCP/restart clients where needed. Link on-prem forwarding ruleset to hub for hybrid DNS if needed. Every DNS query may traverse hub inbound endpoint.
+
+**Option B — Azure-provided DNS + ruleset:** Link 20 zones to hub → create rules forwarding relevant Azure service suffixes to hub inbound VIP → link ruleset to 100 spoke VNets in same region → keep spoke Azure-provided DNS. Matching queries go via outbound endpoint to hub inbound endpoint. **Never link a ruleset that forwards to hub's own inbound endpoint to that hub VNet** (loop risk); use a separate on-prem forwarding ruleset for hub if necessary.
+
+- Ruleset supports up to 500 VNet links and 1,000 rules under documented limits; regional scope and DNS query throughput must be planned. Use additional resolver instances/regions for scale and resilience.
+- DNS success does not imply spoke-to-spoke reachability: hub peering is not transitive; use direct peering or routed hub/NVA architecture for application traffic as needed.
+
+### DNS error codes (one line each)
+
+| RCODE / symptom | Meaning |
+|---|---|
+| NOERROR (0) | Query succeeded; may have no answer records (NODATA) |
+| FORMERR (1) | Malformed DNS query |
+| SERVFAIL (2) | Resolver/server failed to resolve; check forwarding, DNSSEC, upstream, loops |
+| NXDOMAIN (3) | Queried DNS name does not exist |
+| NOTIMP (4) | Requested operation not implemented |
+| REFUSED (5) | DNS server refuses query due to policy/permissions |
+| Timeout | No response (not an RCODE); check UDP/TCP 53, routing, DNS server health |
+
+## 23. ExpressRoute (ER)
+
+**Memory:** VNet + GatewaySubnet → ER Gateway; Circuit + Provider + Private Peering (BGP) → Connection linking gateway and circuit.
+
+**Purpose:** Private connectivity between on-premises WAN and Microsoft network through a connectivity provider (or ExpressRoute Direct). Not an internet VPN; traffic is not IPsec-encrypted by default. BGP exchanges routes. Private peering reaches VNet private IPs; Microsoft peering reaches supported Microsoft public services under its own routing requirements.
+
+### Step 1 — VNet and gateway subnet
+
+Portal → Virtual networks → Create → region + name `vnet-hub` + CIDR `10.0.0.0/16` → Subnets → Add:
+
+```text
+Name: GatewaySubnet   (exact reserved name)
+Address: 10.0.255.0/27   (/27 or larger recommended; size for future gateways)
+```
+
+Only gateway resources use this subnet; avoid attaching NSG or unsupported UDRs to GatewaySubnet. Example CIDRs must not overlap on-prem address space.
+
+### Step 2 — ExpressRoute virtual network gateway
+
+Portal → Virtual network gateways → Create:
+
+| Field | Meaning / example |
+|---|---|
+| Subscription / RG / name | `ergw-hub` |
+| Region | Same as VNet |
+| Gateway type | ExpressRoute (not VPN) |
+| SKU | Standard/HighPerformance/UltraPerformance or zone-redundant ErGw SKUs; scalable SKU where available; choose throughput, availability and FastPath needs |
+| VNet | `vnet-hub` (uses GatewaySubnet) |
+| Public IP | Create/select if required by selected SKU/workflow; not an internet VPN endpoint |
+| Availability zones / scale units | As supported by gateway SKU |
+
+Gateway is the VNet-side attachment for circuits. The provider circuit may be ordered in parallel.
+
+### Step 3 — Create circuit and order provider connectivity
+
+Portal → ExpressRoute circuits → Create:
+
+| Field | Meaning |
+|---|---|
+| Name / RG / region | `erc-hyd`; region for circuit resource management |
+| Port type | Provider or ExpressRoute Direct (different provisioning workflow) |
+| Provider | Contracted connectivity provider |
+| Peering location | Physical Microsoft/provider interconnect metro; distinct from Azure VNet region |
+| Bandwidth | Contracted circuit capacity, e.g. 1 Gbps; supported options vary |
+| SKU / tier | Local, Standard, Premium — geographical reach and limits differ |
+| Billing / metering | Metered or Unlimited as supported by SKU/location |
+| Resiliency options | Choose supported redundancy/location design |
+
+After creation → Circuit Overview → Service key → share securely with selected provider to provision connectivity. Wait for provider status `Provisioned` and circuit status `Enabled`. Service key is a provisioning identifier, not the VPN shared key or BGP authentication key.
+
+### Step 4 — Private peering / BGP
+
+Circuit → Peerings → Azure private peering → configure (provider may manage these settings in L3 service):
+
+| Field | Example / source |
+|---|---|
+| Peer ASN | 65010 — organization's/provider's BGP ASN, agreed with provider |
+| Primary IPv4 subnet | 192.168.100.0/30 — primary point-to-point BGP link |
+| Secondary IPv4 subnet | 192.168.100.4/30 — secondary redundant BGP link |
+| VLAN ID | 200 — agreed with provider; same peering VLAN across redundant links |
+| Shared key | Optional BGP MD5 authentication, coordinate both ends |
+| IPv6 | Separate supported IPv6 peering prefixes if required |
+
+- Customer/provider network team supplies nonoverlapping transit prefixes, ASN, VLAN and routing details; Microsoft-side BGP ASN is 12076.
+- IPv4 example: primary customer `.1`, Microsoft `.2`; secondary customer `.5`, Microsoft `.6`. Configure both BGP sessions on CE/provider routers; verify actual details against circuit.
+- Peering prefixes are link networks, not workload/on-prem LAN ranges. Advertise on-prem prefixes using BGP; receive Azure VNet prefixes after gateway connection.
+
+### Step 5 — Link circuit to VNet gateway
+
+Virtual network gateway → Connections → Add (or Circuit → Connections → Add):
+
+```text
+Name: conn-er-hub
+Connection type: ExpressRoute
+Virtual network gateway: ergw-hub
+ExpressRoute circuit: erc-hyd
+Routing weight: 100 (example; higher preferred for competing ER connections)
+FastPath: optional, supported gateway/circuit combinations
+Authorization: circuit owner authorization key if connecting across applicable subscriptions
+```
+
+**FastPath:** Bypasses gateway in supported data paths to improve performance; gateway still required for control plane.
+
+```text
+On-prem LAN → CE/provider → Primary/Secondary MSEE BGP peers
+             → ER circuit → ER gateway (or FastPath data path) → VNet workloads
+```
+
+Verify: Provider provisioned → BGP peers up → learned/advertised routes → gateway connection status → effective VM routes → DNS + TCP connectivity. Two BGP links in a circuit protect link/router failure; separate circuits/peering locations protect against broader failure domains.
+
+## 24. Site-to-Site VPN
+
+**Memory:** VNet + GatewaySubnet → VPN Gateway → Local Network Gateway (remote site definition) → Connection + PSK → configure on-prem VPN device.
+
+### Step 1 — VNet
+
+Portal → Virtual networks → Create → `vnet-hub` / `10.0.0.0/16` → create `GatewaySubnet` /27 or larger recommended (e.g. `10.0.255.0/27`). Avoid overlap with on-prem. If ER and VPN coexist, plan subnet size and both gateway resources.
+
+### Step 2 — Virtual network gateway
+
+Portal → Virtual network gateways → Create:
+
+| Field | Meaning / example |
+|---|---|
+| Name / region | `vpngw-hub`, same region as VNet |
+| Gateway type | VPN |
+| VPN type | Route-based recommended; policy-based for specific legacy supported scenarios |
+| SKU / generation | VpnGw1AZ or suitable SKU/generation; determines throughput, tunnels, BGP and features |
+| Virtual network | vnet-hub; uses GatewaySubnet |
+| Public IP | Standard public IP for supported current SKUs; create/select per workflow |
+| Active-active | Two gateway instances/public IPs and tunnels if enabled; configure both on-prem |
+| Configure BGP | Optional; ASN (e.g. Azure default 65515), BGP peering IP settings as needed |
+| Availability zone | Zone-redundant where supported |
+
+### Step 3 — Local network gateway (LNG)
+
+Portal → Local network gateways → Create:
+
+```text
+Name: lng-office
+Region / RG: as required
+Endpoint: IP address or supported FQDN
+Remote VPN device public IP: 203.0.113.10
+Address spaces: 172.16.0.0/16 (on-prem LAN prefixes)
+BGP settings: enable if needed; remote ASN 65010 + remote BGP peer IP
+```
+
+**Why LNG?** Azure needs to know the remote VPN endpoint and what networks exist behind it. LNG is an Azure configuration object, not a deployed router. For BGP, dynamic prefixes are learned from peer; include required remote BGP reachability/configuration as documented.
+
+### Step 4 — Connection
+
+VPN gateway → Connections → Add:
+
+| Field | Example / purpose |
+|---|---|
+| Name | `conn-office` |
+| Connection type | Site-to-site (IPsec) |
+| Virtual network gateway | `vpngw-hub` (Azure side) |
+| Local network gateway | `lng-office` (on-prem side) |
+| Authentication | Shared key (PSK); use strong secret agreed by both teams |
+| IKE protocol | IKEv2 preferred where supported |
+| Enable BGP | Match intended gateway/LNG settings |
+| IPsec/IKE policy | Default or custom matched encryption/integrity/DH/PFS/lifetimes |
+| DPD timeout / connection mode | Defaults or supported requirements (route-based) |
+| NAT rules / traffic selectors | Optional for supported scenarios; e.g. overlapping networks with NAT |
+
+### Step 5 — On-prem firewall/router
+
+Configure an IPsec/IKE tunnel with Azure VPN gateway public IP as remote peer; use the **same PSK you configured**, not a key automatically generated by Azure.
+
+```text
+Local peer:     203.0.113.10
+Remote peer:    actual Azure VPN gateway public IP
+Local network:  172.16.0.0/16
+Remote network: 10.0.0.0/16
+IKE/IPsec:      match connection policy
+PSK:            same secret on both sides
+Routing:        static routes via tunnel or BGP
+```
+
+Allow IKE UDP 500, NAT-T UDP 4500 and ESP (IP protocol 50) where applicable; permit intended application traffic after decryption. Verify tunnel/SA status and routes. PSK must be stored securely.
+
+| | ExpressRoute | S2S VPN |
+|---|---|---|
+| Path | Provider/private circuit | Usually public internet |
+| Encryption | Not IPsec by default | IPsec encrypted |
+| Routing | BGP required for peering | Static prefixes or BGP |
+| Remote representation | Circuit + peering | Local network gateway |
+| Cost/performance | Provider + circuit + gateway; more predictable path | Gateway + internet; path variability |
+
+**Without BGP:** Azure uses LNG address prefixes to choose the connection; on-prem configures corresponding static routes to Azure VNet through tunnel. No need for dynamic route exchange.
+
+**ER + VPN backup:** With both connected and equivalent prefixes, Azure prefers ER; configure on-prem local preference consistently and verify BGP/failover behavior. Longest-prefix matches and route policies can change the chosen path.
+
+## 25. Azure Firewall
+
+**Memory:** VNet + AzureFirewallSubnet + Firewall + IP + Policy + Rules + UDR + Logs.
+
+### Step 1 — Network and firewall
+
+1. Portal → VNet → Subnets → Add `AzureFirewallSubnet` (exact name), `/26` or larger, e.g. `10.0.1.0/26`.
+2. If SKU/deployment requires management NIC or forced tunneling, add `AzureFirewallManagementSubnet` `/26` or larger and separate management public IP. Basic requires management NIC; Standard/Premium support it. Management NIC/subnet/public IP are firewall deployment properties, not rule policy.
+3. Portal → Firewalls → Create:
+
+| Field | Example / purpose |
+|---|---|
+| Subscription / RG / name / region | `fw-hub`, same region as VNet |
+| Tier | Basic (simpler filtering), Standard (FQDN/network rules, threat intelligence), Premium (TLS inspection, IDPS, URL filtering) |
+| Firewall management | Firewall Policy recommended |
+| Policy | Create/select `fwp-hub`, compatible tier |
+| VNet | `vnet-hub`, AzureFirewallSubnet |
+| Public IP | Create/select Standard static PIP for internet egress/ingress as applicable |
+| Management NIC | Enable/configure when required; management subnet + PIP |
+| Zones | Choose supported zone-resilient deployment |
+
+4. Note firewall private IP from Overview (e.g. `10.0.1.4`), public IP (`203.0.113.20` example); enable Diagnostic settings → Log Analytics.
+
+### Step 2 — Firewall Policy and rule collection groups
+
+Portal → Firewall Policies → Create → name + region + tier + optional parent policy + DNS/threat intelligence/IDPS/TLS settings as supported → Create → associate policy with firewall.
+
+```text
+Firewall Policy: fwp-hub
+  └─ Rule Collection Group: rcg-workloads (priority 200)
+       ├─ DNAT collection: rc-dnat (priority 100, DNAT)
+       │    └─ Rule: publish-web
+       ├─ Network collection: rc-net (priority 200, Allow)
+       │    └─ Rule: allow-sql
+       └─ Application collection: rc-app (priority 300, Allow)
+            └─ Rule: allow-storage
+```
+
+Portal → Firewall Policy → Rule collection groups → Add → name/priority → Add rule collection → collection name/type/priority/action → add individual rules (portal may expose collections on Rules page).
+
+| Field | DNAT | Network rule | Application rule |
+|---|---|---|---|
+| Use | Inbound publishing / translation | L3/L4 IP, port, protocol filtering | L7 HTTP(S)/supported app FQDN filtering |
+| Example rule | publish-web | allow-sql | allow-storage |
+| Source | 198.51.100.10 (trusted client) | 10.1.1.0/24 | 10.1.1.0/24 |
+| Protocol | TCP | TCP | HTTPS |
+| Destination | FW public IP 203.0.113.20 | SQL private IP 10.2.1.4 | ktclusterstorage.blob.core.windows.net |
+| Port | 443 | 1433 | 443 |
+| Translated destination | 10.2.2.10:8443 | N/A | N/A |
+| Collection action | DNAT | Allow | Allow |
+
+- Network rules can also use supported FQDNs for TCP/UDP with DNS proxy enabled; use application rules for HTTP(S) host-based filtering.
+- Application rule checks HTTP Host or TLS SNI for HTTPS without TLS inspection. Premium TLS inspection enables deeper supported inspection; requires appropriate CA/certificate trust setup.
+- Policy DNS settings → DNS proxy Enable if needed; configure upstream DNS resolution (e.g. private resolver) and clients to use firewall proxy where required.
+
+### Rule processing order
+
+```text
+Threat intelligence deny (if configured/applicable)
+    ↓
+DNAT rules → Network rules → Application rules → implicit deny
+```
+
+- Rule types evaluated in this order regardless of collection/group priority. Within each rule type, parent policy takes precedence over child; lower numeric group and collection priorities first.
+- Matching DNAT translates and permits the flow; no separate allow network rule needed for that same DNAT flow. Matching network rule can prevent application rule evaluation; don't allow broad TCP 443 if FQDN filtering is required.
+- Stateful firewall allows corresponding return traffic. Premium IDPS can additionally alert/block according to configured inspection mode.
+
+### Packet flow — Internet → Azure VM (DNAT + SNAT)
+
+Example uses documentation public IPs and illustrative source ports. Azure Firewall inbound DNAT also translates the source to a firewall private IP, so backend does not see original client IP in this flow.
+
+| Stage | Source | Destination |
+|---|---|---|
+| Client → firewall | 198.51.100.10:53000 | 203.0.113.20:443 |
+| Firewall → web VM | Firewall private IP:translated port (if needed) | 10.2.2.10:8443 |
+| VM → firewall | 10.2.2.10:8443 | Firewall private IP:corresponding port |
+| Firewall → client | 203.0.113.20:443 | 198.51.100.10:53000 |
+
+Backend NSG must allow translated traffic from firewall private IP range; check server listener on 8443. Firewall reverses translation on return. L4 DNAT does not insert `X-Forwarded-For`; use appropriate HTTP proxy architecture if app needs original client IP, and trust headers only from trusted proxies.
+
+### Packet flow — VM → Internet (outbound SNAT)
+
+| Stage | Source | Destination |
+|---|---|---|
+| VM → firewall | 10.1.1.4:51000 | 198.51.100.50:443 |
+| Firewall → Internet | 203.0.113.20:allocated port | 198.51.100.50:443 |
+| Return to firewall | 198.51.100.50:443 | 203.0.113.20:allocated port |
+| Firewall → VM | 198.51.100.50:443 | 10.1.1.4:51000 |
+
+Network rules normally SNAT outbound public destinations, not RFC1918/RFC6598 destinations (configurable private ranges). Application rules proxy and SNAT even for private destinations. Exact source IP/port varies with firewall instance and NAT configuration; NAT Gateway integration or forced tunneling can change internet egress IP.
+
+### Step 3 — UDR to force traffic through firewall (VM → Internet / private endpoint)
+
+**Why UDR?** Creating a firewall/policy does not redirect packets automatically. Azure system routes may send traffic directly to Internet, peered VNet or PE. UDR selects firewall as next hop; firewall policy then decides allow/deny.
+
+Portal → Route tables → Create `rt-app` → Routes → Add:
+
+| Route name | Destination | Next hop type | Next hop IP |
+|---|---|---|---|
+| default-via-fw | 0.0.0.0/0 | Virtual appliance | 10.0.1.4 |
+| storage-via-fw | 10.2.2.5/32 | Virtual appliance | 10.0.1.4 |
+
+Route table → Subnets → Associate → VNet + **source workload/integration subnet**, e.g. `snet-app` (`10.1.1.0/24`). Do not associate blindly with GatewaySubnet or AzureFirewallSubnet.
+
+For private endpoint inspection:
+
+1. VNet hosting PE → Subnets → PE subnet → Network policy for private endpoints → enable Route tables (or both route tables + NSG).
+2. Source subnet → associate route table containing PE `/32` or supported overriding prefix to firewall. `0.0.0.0/0` alone does not override specific PE route.
+3. Firewall Policy → Application collection → allow HTTPS to storage FQDN (preferred for supported HTTP/S scenarios; SNAT keeps return symmetric). For network rules, plan SNAT/return path to avoid bypass/asymmetry.
+4. Firewall must resolve storage hostname to PE IP via private DNS; source client must resolve same destination. Ensure firewall can reach PE and peering permits forwarded traffic as needed.
+5. Check VM NIC → Effective routes / Network Watcher Next hop → firewall private IP; test TCP 443; inspect firewall logs and target RBAC.
+
+```text
+VM 10.1.1.4 → UDR → Firewall 10.0.1.4 → PE 10.2.2.5 → Storage
+```
+
+**Memory:** DNS determines destination IP; UDR determines next hop; firewall rule determines permission; RBAC determines data access.
+
+## 26. Azure Service Bus
+
+**Memory:** Namespace → Queue OR Topic → Subscription → Filter; Producer sends, Consumer receives and completes.
+
+| Queue | Topic + subscription |
+|---|---|
+| One logical message consumed by one competing receiver | Each matching subscription gets its own message copy |
+| Work distribution / commands | Pub/sub for independent business processes |
+| `orders` → one worker | `order-events` → billing + shipping + audit |
+
+### Step 1 — Create namespace
+
+Portal → Service Bus → Create:
+
+| Field | Meaning |
+|---|---|
+| Subscription / RG / region | `rg-messaging`, supported region |
+| Namespace name | `sb-orders-prod` (globally unique; generates `sb-orders-prod.servicebus.windows.net`) |
+| Pricing tier | Basic: queues only; Standard: queues/topics and advanced messaging; Premium: dedicated messaging capacity, private networking and higher predictable performance |
+| Messaging units | Premium capacity units; size to workload |
+| Networking | Public/selected networks/private endpoint where supported (Premium for private endpoint) |
+| Local authentication | Disable SAS/shared-key auth when all clients support Entra RBAC |
+| Zone redundancy | As supported by tier/region |
+
+Namespace holds entities; it is not itself a queue or topic.
+
+### Step 2 — Create queue
+
+Service Bus namespace → Entities → Queues → + Queue:
+
+| Field | Example / meaning |
+|---|---|
+| Name | `orders` |
+| Max queue size | 1 GB or other supported capacity; stored messages quota, not individual message limit |
+| Default message TTL | 1 day; expires messages after configured lifetime (message TTL can be shorter) |
+| Lock duration | 1 minute; exclusive PeekLock processing window, renewable by client |
+| Max delivery count | 10; repeated failed/abandoned deliveries move message to DLQ when limit exceeded |
+| Dead lettering on expiration | Enable to retain expired messages in DLQ instead of dropping them |
+| Duplicate detection | Enable at creation where supported; tracks MessageId within history window to discard duplicates |
+| Sessions | Enable for grouped ordered processing by SessionId; consumer must support sessions |
+| Partitioning | Optional where supported; distributes entity load |
+| Auto delete on idle | Deletes inactive entity after configured period, not same as message TTL |
+| Forward messages / DLQ | Optional forwarding to supported same-namespace entities |
+
+**PeekLock:** Receive → process → Complete (delete); Abandon → retry; DeadLetter → DLQ; lock expiry → eligible for redelivery. ReceiveAndDelete removes on receipt and risks loss if processing fails. Design idempotent consumers; duplicate detection is not exactly-once end-to-end processing.
+
+### Step 3 — Topic and subscription
+
+Service Bus namespace → Entities → Topics → + Topic:
+
+```text
+Name: order-events
+Max topic size: 1 GB (example)
+Default message TTL: 1 day
+Duplicate detection: Enabled (if needed; choose history window)
+Partitioning / ordering / auto-delete: as supported/required
+```
+
+Topic → Subscriptions → + Subscription:
+
+| Field | Meaning / example |
+|---|---|
+| Name | `shipping` |
+| Default message TTL | 1 day (bounded by topic/message TTL) |
+| Lock duration | 1 minute |
+| Max delivery count | 10 |
+| Dead-letter on expiration | Enabled if expired messages must be inspected |
+| Dead-letter on filter evaluation exceptions | Optional; catches filter evaluation failures |
+| Sessions | Require only when producer uses SessionId and ordered processing needed |
+| Forward to / dead-letter forward to | Optional destination entity |
+| Auto delete on idle | Optional lifecycle control |
+
+Create additional subscriptions `billing`, `audit` as required. Receivers read from **subscription**, not directly from topic.
+
+### Step 4 — Configure subscription rules / filters
+
+Topic → Subscriptions → `shipping` → Filters → Add filter/rule (or use CLI/SDK):
+
+```text
+Rule name: shipping-created
+Filter type: SQL filter
+Expression: eventType = 'OrderCreated' AND region = 'IN'
+Optional SQL action: SET department = 'shipping'
+```
+
+- Producer must set `eventType` and `region` as **application properties**, not merely fields inside JSON body. SQL filters inspect message properties, not message body.
+- Remove default `$Default` TrueFilter when only filtered messages should arrive; otherwise it still matches everything. Use correlation filter for simple equality matches.
+- Filters apply to new messages; not retroactive to copies already queued.
+
+### Step 5 — Where producer / consumer input and output are configured
+
+**Not in the queue/topic itself.** Configure application code, Function trigger/output binding, Logic App connector or other integration. Namespace defines broker; sender and receiver configure entity paths and authentication.
+
+| Component | Sender (order app) | Receiver (shipping app) |
+|---|---|---|
+| Namespace | sb-orders-prod.servicebus.windows.net | Same |
+| Entity | `order-events` | `order-events` + subscription `shipping` |
+| Credential | Managed Identity / Entra credential | Managed Identity / Entra credential |
+| RBAC | Azure Service Bus Data Sender | Azure Service Bus Data Receiver |
+| Operation | Send message + MessageId + application properties | Receive → process → Complete |
+
+Queue variant: both use `orders`, no subscription. Use AMQP (5671 TLS) or AMQP over WebSockets (443), depending on client/network. Service Bus Explorer can test send/receive in portal if permissions/network allow.
+
+## 27. Azure Event Grid — Storage → Azure Function
+
+**Memory:** Event source → System Topic → Event Subscription (filter + endpoint) → Event handler. Event Grid delivers notification, not full blob contents.
+
+### Step 1 — Prepare source and handler
+
+1. Portal → Storage accounts → Create/select `ktclusterstorage` → Containers → create `incoming`.
+2. Portal → Function App → Create → RG + name + region + hosting plan + runtime + host storage as required.
+3. Deploy function `ProcessBlobEvent` with **Event Grid trigger** (SDK/template). Enable Function App managed identity and grant Storage Blob Data Reader if code must read the uploaded blob. Configure Function outbound VNet integration/private DNS if storage is private.
+
+### Step 2 — Create event subscription
+
+Storage account → Events → + Event Subscription (creates/uses system topic for storage resource):
+
+| Field | Example / meaning |
+|---|---|
+| Name | `sub-process-csv` |
+| Event schema | Event Grid Schema or CloudEvents, match function binding |
+| System topic name | `st-storage-events` (if prompted; represents storage source) |
+| Event types | `Microsoft.Storage.BlobCreated` |
+| Endpoint type | Azure Function |
+| Endpoint | Select subscription → RG → Function App → slot if applicable → `ProcessBlobEvent` |
+| Subject begins with | `/blobServices/default/containers/incoming/blobs/` |
+| Subject ends with | `.csv` |
+| Advanced filters | Optional event data filters, e.g. storage API operation where needed |
+| Retry policy | Event TTL and max delivery attempts |
+| Dead-letter destination | Optional storage container; configure authorization if needed |
+
+Create → confirm endpoint and delivery configuration. For locked-down networks, verify Event Grid push delivery supports the handler networking/authentication design; function VNet integration alone does not expose inbound delivery.
+
+### Step 3 — Test
+
+```text
+Upload incoming/orders.csv
+  → Storage publishes BlobCreated event
+  → Event Grid system topic
+  → Subscription filters match .csv and incoming container
+  → Azure Function invoked with event metadata (subject, event ID, blob URL)
+  → Function uses SDK + MI to read actual blob and process it
+```
+
+- Event Grid uses at-least-once delivery; duplicates and out-of-order delivery possible. Use event ID/blob version/ETag as appropriate for idempotency.
+- Event subscription is where source event and destination are linked. Function code is where business logic resides. For Event Grid trigger, no polling loop is required.
+- Alternative: event-based Blob trigger is a distinct Azure Functions binding; follow its own setup rather than mixing trigger types.
+
+## 28. Azure Event Hubs
+
+**Memory:** Namespace → Event Hub → Partitions → Consumer Group → Consumer application + Checkpoint store.
+
+**Use:** High-throughput telemetry, logs, streaming events; append-only partitioned log. Reading does not delete events; retention governs expiry. Ordering is per partition, not across the entire hub.
+
+### Step 1 — Create namespace
+
+Portal → Event Hubs → Create:
+
+| Field | Meaning / example |
+|---|---|
+| Subscription / RG / name | `rg-logging`, `eh-network-prod` (globally unique) |
+| Region | Workload/availability requirement |
+| Pricing tier | Basic/Standard (throughput units), Premium (processing units), Dedicated (capacity units); feature/limit differences |
+| Capacity | e.g. Standard 1 TU initially; namespace capacity shared across hubs |
+| Auto-inflate | Standard: automatically increases TU count up to configured maximum when demand requires; does not automatically scale back down |
+| Maximum TUs | e.g. 5; budget and throughput planning |
+| Networking | Public/private access and firewall as supported by tier |
+| Local authentication | Disable SAS when Entra-only access is feasible |
+| Zone redundancy | As supported |
+
+Namespace FQDN: `eh-network-prod.servicebus.windows.net` (same DNS suffix as Service Bus; different service/API).
+
+### Step 2 — Create Event Hub entity
+
+Event Hubs namespace → Entities → Event Hubs → + Event Hub:
+
+| Field | Example / meaning |
+|---|---|
+| Name | `firewall-logs` |
+| Partition count | 4; independent ordered streams and parallelism; ability to increase later depends on tier |
+| Cleanup policy | Delete (age-based expiry) or Compact (retain latest event per key, supported tiers; tombstone cleanup) |
+| Retention | 3 days example on supported Standard configuration; limits vary by SKU and cleanup policy |
+| Capture | Optional automatic export to Blob Storage/ADLS Gen2, configured with destination, interval, size and authorization |
+| Status | Active / supported disabled states |
+
+**Partition key:** Producer can set e.g. `firewall-id` so events with same key map to same partition, preserving order within that partition. Avoid uneven hot partitions. Consumers may replay while data is retained.
+
+### Step 3 — Create consumer group
+
+Event Hubs namespace → Event Hubs → `firewall-logs` → Consumer groups → + Consumer group → `security-monitoring` → Create.
+
+- `$Default` group exists automatically; use separate groups for independent applications (e.g. security, analytics) so each has its own logical reading position.
+- Consumer group is not a destination IP, queue, running process or webhook. Creating it alone does not receive events.
+- Within one group, coordinated processors typically allocate partitions among active instances; extra consumers beyond partition count may be idle. Use a shared checkpoint store for coordinated processing, and separate checkpoint state per group.
+
+### Step 4 — Where to configure producer details
+
+**At the producer/source application** or supported Azure service integration (not under Consumer groups).
+
+Example for Azure Firewall diagnostic logs:
+
+1. Azure Firewall → Diagnostic settings → Add diagnostic setting.
+2. Select supported firewall log categories.
+3. Destination → Stream to an event hub → choose subscription, namespace, hub `firewall-logs`, and required authorization policy/configuration for diagnostic settings.
+4. Save. For a custom application, use Event Hubs SDK or Kafka/AMQP-compatible integration and grant Azure Event Hubs Data Sender.
+
+### Step 5 — Where to configure consumer details (important interview question)
+
+**In the consumer application**, Azure Functions trigger configuration, Stream Analytics input, or another supported receiver (not on the Event Hub consumer group blade).
+
+| Consumer setting | Example |
+|---|---|
+| Fully qualified namespace | `eh-network-prod.servicebus.windows.net` |
+| Event hub name | `firewall-logs` |
+| Consumer group | `security-monitoring` |
+| Authentication | Managed Identity / Entra credential |
+| RBAC | Azure Event Hubs Data Receiver at required scope |
+| Checkpoint store | Blob container `eh-checkpoints` (for coordinated SDK processing) |
+| Checkpoint permissions | Storage Blob Data Contributor at checkpoint container |
+| Starting position | Earliest (`-1` in Python SDK example) or latest, when no existing checkpoint |
+| Output destination | SIEM / database / storage, configured in consumer code or connector |
+
+**Python SDK consumer — minimal interview skeleton** (install `azure-eventhub`, `azure-identity`, `azure-eventhub-checkpointstoreblob`; assumes MI/Entra credential and reachable resources):
+
+```python
+from azure.identity import DefaultAzureCredential
+from azure.eventhub import EventHubConsumerClient
+from azure.eventhub.extensions.checkpointstoreblob import BlobCheckpointStore
+
+credential = DefaultAzureCredential()
+checkpoint_store = BlobCheckpointStore(
+    blob_account_url="https://checkpointstorage.blob.core.windows.net",
+    container_name="eh-checkpoints",
+    credential=credential,
+)
+client = EventHubConsumerClient(
+    fully_qualified_namespace="eh-network-prod.servicebus.windows.net",
+    eventhub_name="firewall-logs",
+    consumer_group="security-monitoring",
+    credential=credential,
+    checkpoint_store=checkpoint_store,
+)
+
+def on_event(partition_context, event):
+    print(event.body_as_str())  # replace with successful durable processing
+    partition_context.update_checkpoint(event)
+
+with client:
+    client.receive(on_event=on_event, starting_position="-1")
+```
+
+- Checkpoint after successful processing; in production consider batching, retries, idempotency and appropriate error handling. Checkpoint stores position, not event payloads. Existing checkpoints override starting position for corresponding partitions.
+- Azure Functions alternative: configure Event Hubs trigger with event hub name, consumer group and connection setting; identity-based connection setting uses namespace FQDN (e.g. `EventHubConnection__fullyQualifiedNamespace`). Function host manages trigger checkpointing using its configured storage; output configured separately.
+- Stream Analytics alternative: job → Inputs → Add stream input → Event Hub → namespace/entity/group/auth → query → Outputs → Start.
+
+### Service Bus vs Event Grid vs Event Hubs
+
+| | Service Bus | Event Grid | Event Hubs |
+|---|---|---|---|
+| Memory | Reliable work/commands | Event notification/routing | Streaming telemetry/logs |
+| Example | Process order | Blob created → function | Firewall logs → SIEM |
+| Entity | Queue / topic / subscription | Topic / event subscription | Hub / partition / consumer group |
+| Consumption | Receiver pulls, completes | Push delivery in system topic example | Consumer reads stream / checkpoints |
+| After processing | Completed message removed | Delivery acknowledged | Event retained until cleanup |
+| Replay | DLQ/resend or app design | Not a retained event stream in this example | Within retention window |
+| Filtering | Topic subscription rules on properties | Event type/subject/advanced filter | Consumer-side filtering of events |
+
+---
+
+## 29. Additional rapid interview drill
+
+| Question | Memory answer |
+|---|---|
+| App Service integration vs PE? | Outbound vs inbound; separate subnets; delegation on integration, PE policies on PE subnet. |
+| NSG on PE subnet not blocking? | Enable PE NSG network policies and check priority/source/destination. |
+| AFD vs App Gateway? | Global edge reverse proxy vs regional VNet reverse proxy. |
+| Front Door origin group vs route? | Backend selection pool vs domain/path-to-pool mapping. |
+| Custom domain TXT vs CNAME? | Ownership validation vs traffic routing; associate domain with route. |
+| BGP alone replaces AFD? | No; BGP routes packets, AFD handles L7 routing, TLS, caching and failover. |
+| Does AFD remove India-US latency? | No; reduces edge connection overhead/cache hits avoid origin, dynamic requests still travel. |
+| VNet peering shares private DNS? | No; zone links or central resolver. |
+| Resolver inbound vs outbound? | On-prem queries Azure vs Azure forwards queries to on-prem. |
+| Need ER AND VPN for resolver? | No; any suitable routed connectivity is sufficient. |
+| 100 spokes × 20 zones? | 20 hub zone links + spoke custom DNS or forwarding ruleset links. |
+| ER service key vs VPN PSK? | Circuit provisioning identifier vs tunnel authentication secret. |
+| ER private peering needs BGP? | Yes; redundant sessions. |
+| VPN without BGP? | LNG prefixes + static on-prem routes. |
+| Why LNG? | Defines remote VPN endpoint and routing details. |
+| Firewall rule order? | DNAT → Network → Application → Deny. |
+| DNAT backend sees client IP? | Azure Firewall DNAT also SNATs to firewall private IP. |
+| Firewall created; traffic bypasses? | Check UDR association on source subnet, effective routes and PE network policies. |
+| Queue vs topic? | One competing receiver vs one copy per matching subscription. |
+| Topic subscription gets all messages despite filter? | Check/remove default TrueFilter. |
+| Service Bus filter reads JSON body? | No; filters use message metadata/properties. |
+| Event Grid delivers full blob? | No; metadata event; function reads blob separately. |
+| Event Hub consumer group receives automatically? | No; run consumer app/trigger with namespace, hub, group, auth and checkpoint config. |
+| Event Hub checkpoint removes message? | No; stores read position, retention controls cleanup. |
+
+
 ## Microsoft Learn references (for verification)
 
 - [Managed identities and Key Vault authentication](https://learn.microsoft.com/en-us/azure/key-vault/general/authentication) · [Key Vault RBAC roles](https://learn.microsoft.com/en-us/azure/key-vault/general/rbac-guide) · [Custom roles](https://learn.microsoft.com/en-us/azure/role-based-access-control/custom-roles-portal)
@@ -860,3 +1778,14 @@ Mode             : Prevention
 - [Load Balancer settings](https://learn.microsoft.com/en-us/azure/load-balancer/manage) · [Outbound rules](https://learn.microsoft.com/en-us/azure/load-balancer/outbound-rules) · [Floating IP](https://learn.microsoft.com/en-us/azure/load-balancer/load-balancer-floating-ip)
 - [Application Gateway components](https://learn.microsoft.com/en-us/azure/application-gateway/application-gateway-components) · [Routing rules](https://learn.microsoft.com/en-us/azure/application-gateway/configuration-request-routing-rules) · [Infrastructure](https://learn.microsoft.com/en-us/azure/application-gateway/configuration-infrastructure)
 - [WAF policy](https://learn.microsoft.com/en-us/azure/web-application-firewall/ag/create-waf-policy-ag) · [WAF custom rules](https://learn.microsoft.com/en-us/azure/web-application-firewall/ag/custom-waf-rules-overview)
+
+### Additional references (sections 19–29)
+
+- [App Service VNet integration](https://learn.microsoft.com/en-us/azure/app-service/overview-vnet-integration) · [App Service private endpoints](https://learn.microsoft.com/en-us/azure/app-service/networking/private-endpoint) · [Private endpoint network policies](https://learn.microsoft.com/en-us/azure/private-link/disable-private-endpoint-network-policy)
+- [Front Door creation](https://learn.microsoft.com/en-us/azure/frontdoor/create-front-door-portal) · [Origins](https://learn.microsoft.com/en-us/azure/frontdoor/how-to-configure-origin) · [Routing methods](https://learn.microsoft.com/en-us/azure/frontdoor/routing-methods) · [Traffic acceleration](https://learn.microsoft.com/en-us/azure/frontdoor/front-door-traffic-acceleration) · [Custom domains](https://learn.microsoft.com/en-us/azure/frontdoor/standard-premium/how-to-add-custom-domain)
+- [Private DNS VNet links](https://learn.microsoft.com/en-us/azure/dns/private-dns-virtual-network-links) · [DNS Private Resolver overview](https://learn.microsoft.com/en-us/azure/dns/dns-private-resolver-overview) · [Endpoints and rulesets](https://learn.microsoft.com/en-us/azure/dns/private-resolver-endpoints-rulesets) · [Resolver architecture](https://learn.microsoft.com/en-us/azure/dns/private-resolver-architecture) · [Resolver throughput planning](https://learn.microsoft.com/en-us/azure/dns/dns-private-resolver-scale-qps)
+- [ExpressRoute private peering and gateway connection](https://learn.microsoft.com/en-us/azure/expressroute/configure-expressroute-private-peering) · [Circuits and peering](https://learn.microsoft.com/en-us/azure/expressroute/expressroute-circuit-peerings) · [S2S VPN portal tutorial](https://learn.microsoft.com/en-us/azure/vpn-gateway/tutorial-site-to-site-portal) · [Gateway configuration](https://learn.microsoft.com/en-us/azure/vpn-gateway/vpn-gateway-about-vpn-gateway-settings)
+- [Firewall creation and policy](https://learn.microsoft.com/en-us/azure/firewall/tutorial-firewall-deploy-portal-policy) · [Rule processing](https://learn.microsoft.com/en-us/azure/firewall/rule-processing) · [Firewall packet flow (including DNAT)](https://learn.microsoft.com/en-us/azure/firewall/packet-capture) · [SNAT behavior](https://learn.microsoft.com/en-us/azure/firewall/snat-private-range) · [Firewall inspection design](https://learn.microsoft.com/en-us/azure/networking/design-guide/azure-firewall) · [PE route policies](https://learn.microsoft.com/en-us/azure/private-link/disable-private-endpoint-network-policy)
+- [Service Bus namespace/queue](https://learn.microsoft.com/en-us/azure/service-bus-messaging/service-bus-create-namespace-portal) · [Topics and subscriptions](https://learn.microsoft.com/en-us/azure/service-bus-messaging/service-bus-tutorial-topics-subscriptions-portal) · [Filter examples](https://learn.microsoft.com/en-us/azure/service-bus-messaging/service-bus-filter-examples) · [Duplicate detection](https://learn.microsoft.com/en-us/azure/service-bus-messaging/enable-duplicate-detection)
+- [Event Grid subscription creation](https://learn.microsoft.com/en-us/azure/event-grid/subscribe-through-portal) · [Azure Functions Event Grid trigger](https://learn.microsoft.com/en-us/azure/azure-functions/event-grid-how-tos)
+- [Event Hubs creation](https://learn.microsoft.com/en-us/azure/event-hubs/event-hubs-create) · [Event Hub properties](https://learn.microsoft.com/en-us/azure/event-hubs/configure-event-hub-properties) · [Auto-inflate](https://learn.microsoft.com/en-us/azure/event-hubs/enable-auto-inflate) · [Consumer SDK quickstart](https://learn.microsoft.com/en-us/azure/event-hubs/event-hubs-python-get-started-send) · [Azure Functions Event Hubs trigger](https://learn.microsoft.com/en-us/azure/azure-functions/functions-bindings-event-hubs-trigger)
