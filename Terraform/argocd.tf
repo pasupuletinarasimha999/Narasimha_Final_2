@@ -20,7 +20,7 @@ output "argocd_admin_password" {
   value = null_resource.argocd_admin_passwd
 }
 
-# Resource for ArgoCD Ingress with proper API version and Kind
+# Reesource for ArgoCD Ingress with proper API version and Kind
 
 
 resource "kubectl_manifest" "argocd_ingress" {
