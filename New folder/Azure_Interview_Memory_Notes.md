@@ -185,7 +185,7 @@ VM in VNet-B (10.20.1.4)
 ```
 
 - Non-overlapping CIDRs; peering connectivity allowed; NSG/UDR/firewall allow required flows.
-- Link VNet-B to same private DNS zone, or use a central DNS resolver/forwarder that resolves it.
+- **Link VNet-B to same private DNS zone**, or use a central DNS resolver/forwarder that resolves it.
 - Peering provides connectivity, **not automatic private DNS zone links**, nor automatic transitive routing.
 - A separate PE in VNet-B is not necessary if shared endpoint is reachable and authorized.
 
