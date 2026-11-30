@@ -1,6 +1,6 @@
 # Python for DevOps & Cloud Automation Reference
 
-Crisp guide to Core Python, OOP, Decorators/Generators, Concurrency, File/Error Handling, `boto3`, DevOps scripting libraries, and `pytest`.
+Crisp guide to Core Python, OOP, Decorators/Generators, Concurrency, File/Error Handling, Azure SDK for Python, DevOps scripting libraries, and `pytest`.
 
 ---
 
@@ -9,7 +9,7 @@ Crisp guide to Core Python, OOP, Decorators/Generators, Concurrency, File/Error 
 ```bash
 python3 -m venv .venv
 source .venv/bin/activate        # Windows PowerShell: .venv\Scripts\Activate.ps1
-pip install boto3 requests pyyaml pytest
+pip install azure-identity azure-storage-blob azure-keyvault-secrets azure-mgmt-compute requests pyyaml pytest
 pip freeze > requirements.txt
 pip install -r requirements.txt
 ```
@@ -178,7 +178,7 @@ def receiver():
 
 ## 7. Concurrency (`threading`, `multiprocessing`, `asyncio`)
 
-- **`threading`**: Best for I/O-bound tasks (API calls, S3 uploads).
+- **`threading`**: Best for I/O-bound tasks (API calls, Blob Storage uploads).
 - **`multiprocessing`**: Best for CPU-bound tasks (bypasses the GIL).
 - **`asyncio`**: High-concurrency non-blocking I/O (`async def` / `await`).
 
@@ -213,63 +213,52 @@ async def fetch_all():
 
 ---
 
-## 8. AWS SDK (`boto3`) Quick Patterns
+## 8. Azure SDK for Python Quick Patterns
 
-- **`boto3.client('svc')`**: Low-level 1:1 AWS API mapping (supports paginators & waiters).
-- **`boto3.resource('svc')`**: Higher-level object-oriented wrapper (available for select services like S3, DynamoDB, EC2).
+Use **`DefaultAzureCredential`** (`azure-identity`) for passwordless authentication—automatically uses Managed Identity/Workload Identity in Azure or `az login` locally.
 
 ```python
-from datetime import datetime, timedelta, timezone
-import json
-import boto3
-from botocore.exceptions import ClientError, NoCredentialsError
+import os
+from azure.core.exceptions import AzureError
+from azure.identity import DefaultAzureCredential
+from azure.keyvault.secrets import SecretClient
+from azure.mgmt.compute import ComputeManagementClient
+from azure.mgmt.resource import ResourceManagementClient
+from azure.servicebus import ServiceBusClient, ServiceBusMessage
+from azure.storage.blob import BlobServiceClient
 
-# S3 (with paginator)
-s3 = boto3.client("s3")
-s3.upload_file("local.txt", "my-bucket", "remote.txt")
-s3.download_file("my-bucket", "remote.txt", "local.txt")
-for page in s3.get_paginator("list_objects_v2").paginate(Bucket="my-bucket"):
-    for obj in page.get("Contents", []):
-        print(obj["Key"])
+credential = DefaultAzureCredential()
+sub_id = os.environ["AZURE_SUBSCRIPTION_ID"]
 
-# EC2
-ec2 = boto3.client("ec2")
-ec2.start_instances(InstanceIds=["i-1234567890abcdef0"])
-ec2.stop_instances(InstanceIds=["i-1234567890abcdef0"])
+# Blob Storage (containers & blobs)
+blob_svc = BlobServiceClient(account_url="https://mystorage.blob.core.windows.net", credential=credential)
+blob_client = blob_svc.get_blob_client(container="my-container", blob="remote.txt")
+with open("local.txt", "rb") as data:
+    blob_client.upload_blob(data, overwrite=True)
+for blob in blob_svc.get_container_client("my-container").list_blobs():
+    print(blob.name)
 
-# SQS & SNS
-sqs = boto3.client("sqs")
-q_url = sqs.get_queue_url(QueueName="my-queue")["QueueUrl"]
-sqs.send_message(QueueUrl=q_url, MessageBody="Hello")
-for msg in sqs.receive_message(QueueUrl=q_url).get("Messages", []):
-    sqs.delete_message(QueueUrl=q_url, ReceiptHandle=msg["ReceiptHandle"])
+# Resource Groups & VMs (azure-mgmt-resource / azure-mgmt-compute)
+rg_client = ResourceManagementClient(credential, sub_id)
+print([rg.name for rg in rg_client.resource_groups.list()])
 
-sns = boto3.client("sns")
-sns.publish(TopicArn="arn:aws:sns:us-east-1:123456789012:my-topic", Message="Alert!")
+compute = ComputeManagementClient(credential, sub_id)
+compute.virtual_machines.begin_start("my-rg", "my-vm")
+compute.virtual_machines.begin_deallocate("my-rg", "my-vm")
 
-# DynamoDB
-ddb = boto3.client("dynamodb")
-ddb.put_item(TableName="my-table", Item={"id": {"S": "123"}, "name": {"S": "Alice"}})
-item = ddb.get_item(TableName="my-table", Key={"id": {"S": "123"}}).get("Item")
+# Key Vault Secrets
+kv = SecretClient(vault_url="https://my-vault.vault.azure.net/", credential=credential)
+kv.set_secret("api-key", "super-secret")
+print(kv.get_secret("api-key").value)
 
-# IAM & Lambda
-iam = boto3.client("iam")
-iam.list_users()
-lmb = boto3.client("lambda")
-lmb.invoke(FunctionName="my-function", InvocationType="RequestResponse")
-
-# CloudWatch Metrics & Alarms
-cw = boto3.client("cloudwatch")
-cw.put_metric_data(
-    Namespace="MyApp",
-    MetricData=[{"MetricName": "Jobs", "Value": 1.0}],
-)
-
-# RDS & CloudFormation
-rds = boto3.client("rds")
-rds.describe_db_instances()
-cfn = boto3.client("cloudformation")
-cfn.describe_stacks()
+# Service Bus (send & receive)
+with ServiceBusClient("my-ns.servicebus.windows.net", credential=credential) as sb:
+    with sb.get_queue_sender("orders-queue") as sender:
+        sender.send_messages(ServiceBusMessage("Hello Azure!"))
+    with sb.get_queue_receiver("orders-queue", max_wait_time=5) as receiver:
+        for msg in receiver:
+            print(str(msg))
+            receiver.complete_message(msg)
 ```
 
 ---
@@ -298,7 +287,7 @@ args = parser.parse_args()
 Key Python ecosystem tools:
 - **Web/APIs**: `FastAPI`, `Django`, `Flask`
 - **Data/DB**: `Pandas`, `NumPy`, `PyYAML`, `Psycopg2` (PostgreSQL), `PyMySQL`
-- **DevOps/SSH/CLI**: `boto3`, `paramiko`, `fabric`, `requests`, `click`, `invoke`
+- **DevOps/SSH/CLI**: `azure-identity`, `paramiko`, `fabric`, `requests`, `click`, `invoke`
 
 ---
 

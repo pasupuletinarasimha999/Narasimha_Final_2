@@ -40,9 +40,9 @@ spec:
 
 ---
 
-## 2. Multi-Region EKS Deployment (High Availability)
+## 2. Multi-Region AKS Deployment (High Availability)
 
-Centralize Argo CD in a management cluster and register regional EKS clusters as deployment targets.
+Centralize Argo CD in a management cluster and register regional AKS clusters as deployment targets.
 
 ### Install Argo CD & Register Clusters
 
@@ -51,13 +51,13 @@ Centralize Argo CD in a management cluster and register regional EKS clusters as
 kubectl create namespace argocd
 kubectl apply -n argocd -f https://raw.githubusercontent.com/argoproj/argo-cd/stable/manifests/install.yaml
 
-# Update kubeconfig for each EKS cluster
-aws eks --region us-east-1 update-kubeconfig --name my-cluster-us-east-1
-aws eks --region us-west-2 update-kubeconfig --name my-cluster-us-west-2
+# Update kubeconfig for each AKS cluster
+az aks get-credentials --resource-group rg-aks-eastus --name aks-eastus
+az aks get-credentials --resource-group rg-aks-westus2 --name aks-westus2
 
 # Register clusters with Argo CD
-argocd cluster add arn:aws:eks:us-east-1:123456789012:cluster/my-cluster-us-east-1 --name eks-east
-argocd cluster add arn:aws:eks:us-west-2:123456789012:cluster/my-cluster-us-west-2 --name eks-west
+argocd cluster add aks-eastus --name aks-east
+argocd cluster add aks-westus2 --name aks-west
 ```
 
 ### Regional Application Manifests (or Use `ApplicationSet`)
@@ -74,10 +74,10 @@ spec:
   generators:
     - list:
         elements:
-          - cluster: eks-east
-            url: https://<us-east-1-cluster-api-server>
-          - cluster: eks-west
-            url: https://<us-west-2-cluster-api-server>
+          - cluster: aks-east
+            url: https://<eastus-aks-api-server>
+          - cluster: aks-west
+            url: https://<westus2-aks-api-server>
   template:
     metadata:
       name: 'my-app-{{cluster}}'

@@ -1,6 +1,6 @@
-# Terraform & HashiCorp Vault Quick Reference
+# Terraform & HashiCorp Vault Quick Reference (Azure)
 
-Infrastructure as Code (IaC) with Terraform and secrets/KMS/PKI management with HashiCorp Vault.
+Infrastructure as Code (IaC) for Azure (`azurerm`) with Terraform and secrets/KMS/PKI management with HashiCorp Vault.
 
 ---
 
@@ -8,19 +8,19 @@ Infrastructure as Code (IaC) with Terraform and secrets/KMS/PKI management with 
 
 ```bash
 terraform version
-terraform fmt -recursive                 # format .tf files
-terraform init                           # download providers/modules & init backend
-terraform validate                       # validate syntax & config
-terraform plan -out=tfplan               # preview execution plan
-terraform apply tfplan                   # apply planned changes
-terraform apply -replace="aws_instance.web"  # force recreate (replaces deprecated taint)
-terraform destroy                        # destroy managed infra
+terraform fmt -recursive                          # format .tf files
+terraform init                                    # download providers/modules & init backend
+terraform validate                                # validate syntax & config
+terraform plan -out=tfplan                        # preview execution plan
+terraform apply tfplan                            # apply planned changes
+terraform apply -replace="azurerm_linux_virtual_machine.web"  # force recreate (replaces deprecated taint)
+terraform destroy                                 # destroy managed infra
 
 # State & Workspaces
 terraform state list
-terraform state show aws_instance.web
-terraform state rm aws_instance.web      # untrack without destroying
-terraform import aws_instance.web i-abcd1234
+terraform state show azurerm_resource_group.main
+terraform state rm azurerm_resource_group.main    # untrack without destroying
+terraform import azurerm_resource_group.main /subscriptions/<sub-id>/resourceGroups/my-rg
 terraform output
 terraform graph | dot -Tpng > graph.png
 terraform workspace new dev
@@ -30,46 +30,48 @@ terraform workspace select dev
 
 ---
 
-## 2. Providers, Multi-Region Aliases & Remote Backend
+## 2. Providers, Multi-Subscription Aliases & Remote Backend
 
-### Remote State Backend (S3 + Locking)
+### Remote State Backend (Azure Blob Storage with Native Blob Leases)
 
 ```hcl
 terraform {
   required_version = "~> 1.9.0"
 
-  backend "s3" {
-    bucket         = "my-tf-state-bucket"
-    key            = "prod/terraform.tfstate"
-    region         = "us-east-1"
-    dynamodb_table = "terraform-locks"
-    encrypt        = true
+  backend "azurerm" {
+    resource_group_name  = "tfstate-rg"
+    storage_account_name = "mytfstateacct01"
+    container_name       = "tfstate"
+    key                  = "prod.terraform.tfstate"
+    use_azuread_auth     = true
   }
 
   required_providers {
-    aws = {
-      source  = "hashicorp/aws"
-      version = "~> 5.0"
+    azurerm = {
+      source  = "hashicorp/azurerm"
+      version = "~> 4.0"
     }
   }
 }
+
+provider "azurerm" {
+  features {}
+}
 ```
 
-### Multi-Region / Cross-Account Aliases
+### Multi-Subscription / Multi-Region Aliases
 
 ```hcl
-provider "aws" {
-  alias  = "acc1"
-  region = "eu-central-1"
-  assume_role {
-    role_arn = "arn:aws:iam::111111111111:role/DeployRole"
-  }
+provider "azurerm" {
+  alias           = "sub_prod"
+  subscription_id = "11111111-1111-1111-1111-111111111111"
+  features {}
 }
 
-resource "aws_instance" "eu" {
-  provider      = aws.acc1
-  ami           = "ami-0c55b159cbfafe1f0"
-  instance_type = "t3.micro"
+resource "azurerm_resource_group" "eu" {
+  provider = azurerm.sub_prod
+  name     = "rg-prod-westeurope"
+  location = "West Europe"
 }
 ```
 
@@ -80,27 +82,22 @@ resource "aws_instance" "eu" {
 ### Data Sources & Cross-Referencing
 
 ```hcl
-data "aws_ami" "ubuntu" {
-  most_recent = true
-  owners      = ["099720109477"] # Canonical
-  filter {
-    name   = "name"
-    values = ["ubuntu/images/hvm-ssd/ubuntu-jammy-22.04-amd64-server-*"]
-  }
+data "azurerm_client_config" "current" {}
+
+data "azurerm_resource_group" "shared" {
+  name = "rg-shared-network"
 }
 
-data "aws_availability_zones" "available" {
-  state = "available"
+resource "azurerm_virtual_network" "vnet" {
+  name                = "vnet-app"
+  location            = data.azurerm_resource_group.shared.location
+  resource_group_name = data.azurerm_resource_group.shared.name
+  address_space       = ["10.10.0.0/16"]
+  tags                = local.common_tags
 }
 
-resource "aws_instance" "web" {
-  ami           = data.aws_ami.ubuntu.id
-  instance_type = "t3.micro"
-  tags          = local.common_tags
-}
-
-output "azs" {
-  value = [for az in data.aws_availability_zones.available.names : az]
+output "tenant_id" {
+  value = data.azurerm_client_config.current.tenant_id
 }
 ```
 
@@ -115,30 +112,46 @@ locals {
 }
 
 # Conditional resource creation using count
-resource "aws_db_instance" "example" {
-  count          = var.create_db ? 1 : 0
-  engine         = "mysql"
-  instance_class = "db.t3.micro"
+resource "azurerm_mssql_server" "example" {
+  count                        = var.create_db ? 1 : 0
+  name                         = "my-sql-srv-01"
+  resource_group_name          = azurerm_resource_group.main.name
+  location                     = azurerm_resource_group.main.location
+  version                      = "12.0"
+  administrator_login          = "sqladmin"
+  administrator_login_password = var.sql_password
 }
 ```
 
 ### `for_each` & `dynamic` Blocks
 
 ```hcl
-resource "aws_iam_user" "users" {
-  for_each = toset(["alice", "bob"])
-  name     = each.key
+resource "azurerm_resource_group" "envs" {
+  for_each = {
+    dev  = "East US"
+    prod = "West US 2"
+  }
+  name     = "rg-${each.key}"
+  location = each.value
 }
 
-resource "aws_security_group" "web_sg" {
-  name = "web-sg"
-  dynamic "ingress" {
-    for_each = var.ingress_ports
+resource "azurerm_network_security_group" "web_sg" {
+  name                = "nsg-web"
+  location            = azurerm_resource_group.main.location
+  resource_group_name = azurerm_resource_group.main.name
+
+  dynamic "security_rule" {
+    for_each = var.allowed_ports
     content {
-      from_port   = ingress.value
-      to_port     = ingress.value
-      protocol    = "tcp"
-      cidr_blocks = ["0.0.0.0/0"]
+      name                       = "Allow-${security_rule.value}"
+      priority                   = 100 + security_rule.key
+      direction                  = "Inbound"
+      access                     = "Allow"
+      protocol                   = "Tcp"
+      source_port_range          = "*"
+      destination_port_range     = tostring(security_rule.value)
+      source_address_prefix      = "*"
+      destination_address_prefix = "*"
     }
   }
 }
@@ -149,9 +162,25 @@ resource "aws_security_group" "web_sg" {
 ## 4. `lifecycle` Meta-Arguments, Modules, `import` & `moved`
 
 ```hcl
-resource "aws_instance" "app" {
-  ami           = data.aws_ami.ubuntu.id
-  instance_type = "t3.micro"
+resource "azurerm_linux_virtual_machine" "app" {
+  name                = "vm-app"
+  resource_group_name = azurerm_resource_group.main.name
+  location            = azurerm_resource_group.main.location
+  size                = "Standard_B2s"
+  admin_username      = "azureuser"
+  network_interface_ids = [azurerm_network_interface.nic.id]
+
+  os_disk {
+    caching              = "ReadWrite"
+    storage_account_type = "Premium_LRS"
+  }
+
+  source_image_reference {
+    publisher = "Canonical"
+    offer     = "0001-com-ubuntu-server-jammy"
+    sku       = "22_04-lts"
+    version   = "latest"
+  }
 
   lifecycle {
     create_before_destroy = true
@@ -163,13 +192,13 @@ resource "aws_instance" "app" {
 
 # Declarative import (Terraform 1.5+) and refactor move block
 import {
-  to = aws_instance.imported
-  id = "i-abcd1234"
+  to = azurerm_resource_group.imported
+  id = "/subscriptions/<sub-id>/resourceGroups/existing-rg"
 }
 
 moved {
-  from = aws_instance.old_name
-  to   = module.compute.aws_instance.new_name
+  from = azurerm_virtual_network.old_name
+  to   = module.network.azurerm_virtual_network.new_name
 }
 ```
 
@@ -177,22 +206,20 @@ moved {
 
 ## 5. Provisioners (`local-exec` & `remote-exec`)
 
-Use only as a last resort (prefer cloud-init / Ansible / user_data).
+Use only as a last resort (prefer `custom_data` / cloud-init / Ansible).
 
 ```hcl
-resource "aws_instance" "example" {
-  ami           = "ami-0c55b159cbfafe1f0"
-  instance_type = "t3.micro"
-
+resource "azurerm_linux_virtual_machine" "example" {
+  # ...
   provisioner "local-exec" {
-    command = "echo ${self.public_ip} >> inventory.txt"
+    command = "echo ${self.public_ip_address} >> inventory.txt"
   }
 
   connection {
     type        = "ssh"
-    user        = "ubuntu"
+    user        = "azureuser"
     private_key = file("~/.ssh/id_rsa")
-    host        = self.public_ip
+    host        = self.public_ip_address
   }
 
   provisioner "remote-exec" {
@@ -267,7 +294,7 @@ vault write pki/issue/example-dot-com common_name="test.example.com"
 ```hcl
 # terraform-policy.hcl
 path "secret/data/myapp/*" { capabilities = ["read", "list"] }
-path "aws/creds/*"          { capabilities = ["read"] }
+path "azure/creds/*"        { capabilities = ["read"] }
 ```
 
 ```bash

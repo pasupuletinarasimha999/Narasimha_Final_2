@@ -102,21 +102,31 @@ pipeline {
 
 ---
 
-## 3. Credentials & Uploading to AWS S3
+## 3. Credentials & Uploading to Azure Blob Storage
 
-Manage secrets under **Manage Jenkins -> Credentials**. Reference them cleanly via `environment { credentials(...) }` or `withCredentials`.
+Manage secrets under **Manage Jenkins -> Credentials**. Authenticate via Service Principal (`azure-sp-client-id` / `azure-sp-secret`) or Managed Identity on Azure VM agents.
 
 ```groovy
 pipeline {
     agent any
     environment {
-        AWS_ACCESS_KEY_ID     = credentials('aws-access-key-id')
-        AWS_SECRET_ACCESS_KEY = credentials('aws-secret-access-key')
+        AZURE_CLIENT_ID       = credentials('azure-client-id')
+        AZURE_CLIENT_SECRET   = credentials('azure-client-secret')
+        AZURE_TENANT_ID       = credentials('azure-tenant-id')
     }
     stages {
-        stage('Upload to S3') {
+        stage('Upload to Azure Blob Storage') {
             steps {
-                sh 'aws s3 cp target/my-app.jar s3://my-jenkins-bucket/builds/my-app.jar'
+                sh '''
+                  az login --service-principal -u "$AZURE_CLIENT_ID" -p "$AZURE_CLIENT_SECRET" --tenant "$AZURE_TENANT_ID"
+                  az storage blob upload \
+                    --account-name myjenkinsstorage \
+                    --container-name builds \
+                    --name my-app.jar \
+                    --file target/my-app.jar \
+                    --auth-mode login \
+                    --overwrite
+                '''
             }
         }
     }

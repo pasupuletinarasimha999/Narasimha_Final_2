@@ -4,7 +4,7 @@ Recorded baseline tool versions from project notes (verify current releases befo
 
 | Tool | Recorded Version | Check Installed Version |
 | :--- | :--- | :--- |
-| **Amazon EKS** | `1.29` | `aws eks describe-cluster --name <cluster> --query "cluster.version"` |
+| **Azure Kubernetes Service (AKS)** | `1.29` | `az aks show -g <rg> -n <cluster> --query kubernetesVersion -o tsv` |
 | **Terraform** | `1.9.2` | `terraform version` |
 | **Helm** | `3.15.1` | `helm version --short` |
 | **Jenkins (LTS)** | `2.414.1` | `java -jar jenkins-cli.jar -s <url> version` |
@@ -16,8 +16,8 @@ Recorded baseline tool versions from project notes (verify current releases befo
 ## Checking Latest Supported / Available Versions
 
 ```bash
-# List supported EKS Kubernetes versions
-aws eks describe-cluster-versions --query "clusterVersions[].clusterVersion"
+# List supported AKS Kubernetes versions
+az aks get-versions --location eastus --output table
 
 # Pin Terraform version in configuration
 # terraform { required_version = "~> 1.9.0" }

@@ -6,12 +6,12 @@ Crisp overview of the stack, tools, and starter commands/configs listed for Proj
 
 ## 1. Infrastructure as Code & Security Scanning
 
-- **Terraform / Kubernetes / Helm / Ansible**: Provision AWS infrastructure, configure hosts, and package K8s workloads.
+- **Terraform / Bicep / Kubernetes / Helm / Ansible**: Provision Azure infrastructure, configure hosts, and package K8s workloads.
 - **Terrascan**: Static code analyzer for IaC (Terraform, K8s, Helm, Dockerfile) to catch policy/security violations before deploy.
 
 ```bash
 # Scan Terraform or Kubernetes manifests
-terrascan scan -t aws -d ./terraform
+terrascan scan -t azure -d ./terraform
 terrascan scan -t k8s -d ./k8s-manifests
 ```
 
@@ -45,8 +45,8 @@ sum(rate(container_cpu_usage_seconds_total{container!=""}[5m])) by (pod)
 ## 3. Autoscaling & Failover Automation
 
 - **Pod Scaling**: Kubernetes `HorizontalPodAutoscaler` (HPA) or **KEDA** (event-driven scaling).
-- **Node Scaling**: **Karpenter** or Cluster Autoscaler on AWS EKS.
-- **Failover**: Route 53 health checks + failover DNS records, RDS Multi-AZ / Aurora Global DB, and active-active multi-region EKS via Argo CD.
+- **Node Scaling**: **AKS Node Autoprovisioning (Karpenter)** or Cluster Autoscaler.
+- **Failover**: Azure Front Door / Traffic Manager health checks + failover routing, Azure SQL Failover Groups, and active-active multi-region AKS via Argo CD.
 
 ```yaml
 # HPA example
@@ -128,9 +128,9 @@ trivy fs --scanners vuln .
 
 ---
 
-## 6. Multi-Region EKS Deployment with Argo CD
+## 6. Multi-Region AKS Deployment with Argo CD
 
-1. Provision EKS clusters in two regions (e.g., `us-east-1`, `us-west-2`) via Terraform.
-2. Install Argo CD on the management cluster and register both EKS clusters (`argocd cluster add`).
+1. Provision AKS clusters in two regions (e.g., `eastus`, `westus2`) via Terraform or Bicep.
+2. Install Argo CD on the management cluster and register both AKS clusters (`argocd cluster add`).
 3. Use an **Argo CD `ApplicationSet`** (cluster or list generator) to deploy identical Helm/Kustomize workloads with `automated.prune` and `selfHeal`.
-4. Place **AWS Route 53** (failover or latency-based routing with health checks) in front of both regional ALB/Ingress endpoints.
+4. Place **Azure Front Door** or **Azure Traffic Manager** (failover/latency routing with health probes) in front of both regional Application Gateway / Ingress endpoints.

@@ -49,23 +49,18 @@ web2.example.com ansible_host=10.0.1.11 ansible_user=ubuntu
 http_port=80
 ```
 
-### Dynamic Inventory (`aws_ec2.yml`)
+### Dynamic Inventory (`azure_rm.yml`)
 
 ```yaml
-plugin: amazon.aws.aws_ec2
-regions:
-  - us-east-1
-  - us-west-2
-filters:
-  instance-state-name: running
-keyed_groups:
-  - key: tags.Name
-    prefix: tag
-hostnames:
-  - tag:Name
-compose:
-  ansible_host: public_ip_address
-  ansible_user: ec2-user
+plugin: azure.azcollection.azure_rm
+include_vm_resource_groups:
+  - prod-rg
+auth_source: auto
+conditional_groups:
+  webservers: "'web' in name"
+hostvar_expressions:
+  ansible_host: public_ipv4_addresses[0] | default(private_ipv4_addresses[0])
+  ansible_user: "'azureuser'"
 ```
 
 ### `ansible.cfg` (Precedence: `ANSIBLE_CONFIG` env -> `./ansible.cfg` -> `~/.ansible.cfg` -> `/etc/ansible/ansible.cfg`)
@@ -274,7 +269,7 @@ my_role/
 
 ---
 
-## 8. Infrastructure Examples (SSH Bootstrap, Kubernetes, WebLogic, EKS DR)
+## 8. Infrastructure Examples (SSH Bootstrap, Kubernetes, WebLogic, AKS DR)
 
 ### SSH Key Distribution & `known_hosts`
 
@@ -328,8 +323,8 @@ my_role/
 3. Check conflicts (`opatch prereq CheckConflictAgainstOHWithDetail -phBaseDir {{ patch_dir }} -report`).
 4. Apply patch (`opatch apply -silent {{ patch_dir }}/{{ patch_id }}`), verify `lsinventory`, and restart WebLogic (`startWebLogic.sh`).
 
-### Kubernetes `etcd` Backup to S3 (Outline)
+### AKS Backup to Azure Blob Storage (Outline)
 
-1. Run `etcdctl snapshot save /tmp/etcd-snapshot.db` inside `kube-system` etcd pod (note: managed EKS control planes don't expose etcd pods directly—use Velero on EKS, and `etcdctl` on self-managed K8s).
-2. Compress with `community.general.archive` and upload to S3 via `amazon.aws.s3_object` (`mode: put`).
-3. Clean up expired S3 backups and generate a restore script (`etcdctl snapshot restore`).
+1. Microsoft manages the AKS control-plane `etcd`; use **Azure Backup for AKS** or **Velero** (`velero-plugin-for-microsoft-azure`) to back up namespaces and persistent volumes.
+2. Upload custom cluster manifest archives to Blob Storage via `azure.azcollection.azure_rm_storageblob` (`container`, `blob`, `src`).
+3. Apply retention policies via Blob Lifecycle Management and test restores into a secondary DR AKS cluster.

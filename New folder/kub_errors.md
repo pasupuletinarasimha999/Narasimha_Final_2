@@ -1,6 +1,6 @@
 # Kubernetes Troubleshooting, Errors & Architecture Notes
 
-Crisp guide to common Kubernetes failures, debugging commands, EKS upgrades, and core concepts.
+Crisp guide to common Kubernetes failures, debugging commands, AKS upgrades, and core concepts.
 
 ---
 
@@ -26,7 +26,7 @@ kubectl rollout undo deploy/<name> -n <ns>
 | :--- | :--- | :--- |
 | **`CrashLoopBackOff`** | App crash on startup, bad command/env, failing `livenessProbe` | `kubectl logs --previous`, `kubectl describe pod`, check exit code (`137` = OOMKilled) |
 | **`OOMKilled` (Exit 137)** | Container exceeded `resources.limits.memory` | Increase memory limit or fix app memory leak |
-| **`ImagePullBackOff` / `ErrImagePull`** | Wrong image/tag, missing `imagePullSecrets`, registry unreachable | Verify image name/tag, check secret/IAM ECR role |
+| **`ImagePullBackOff` / `ErrImagePull`** | Wrong image/tag, missing `imagePullSecrets`, registry unreachable | Verify image name/tag, check secret or `AcrPull` role (`az aks update --attach-acr`) |
 | **`CreateContainerConfigError`** | Missing referenced `ConfigMap` or `Secret` | Verify `ConfigMap`/`Secret` exists in the same namespace |
 | **`RunContainerError`** | Mounting missing volume or writing to read-only mount | Check `kubectl describe pod` mount paths & `volumeMounts` |
 | **`Pending`** | Insufficient node CPU/RAM, `ResourceQuota` exceeded, unbound `PVC`, taints/affinity | `kubectl describe pod` Events; check `kubectl get pvc`, node capacity |
@@ -52,24 +52,22 @@ kubectl taint nodes node1 dedicated=gpu:NoSchedule
 
 ---
 
-## 4. Amazon EKS Version Upgrade
+## 4. Azure Kubernetes Service (AKS) Version Upgrade
 
-Always upgrade the **control plane** first, then **managed node groups** and **add-ons** (`vpc-cni`, `coredns`, `kube-proxy`), one minor version at a time.
+Check available upgrades first, upgrade the **control plane** (or both together), then upgrade individual **node pools** one minor version at a time.
 
 ```bash
-# 1. Check current version
-aws eks describe-cluster --name <cluster> --query "cluster.version" --output text
+# 1. Check available upgrade versions
+az aks get-upgrades --resource-group my-rg --name my-aks --output table
 
-# 2. Upgrade control plane
-aws eks update-cluster-version --name <cluster> --kubernetes-version <new-version>
-aws eks describe-cluster --name <cluster> --query "cluster.status" --output text
+# 2. Upgrade control plane only (or omit --control-plane-only to upgrade all)
+az aks upgrade --resource-group my-rg --name my-aks \
+  --kubernetes-version <new-version> --control-plane-only
 
-# 3. Upgrade managed node groups
-aws eks list-nodegroups --cluster-name <cluster>
-aws eks update-nodegroup-version --cluster-name <cluster> \
-  --nodegroup-name <ng> --kubernetes-version <new-version>
-aws eks describe-nodegroup --cluster-name <cluster> \
-  --nodegroup-name <ng> --query "nodegroup.status" --output text
+# 3. Upgrade individual node pools
+az aks nodepool list --resource-group my-rg --cluster-name my-aks -o table
+az aks nodepool upgrade --resource-group my-rg --cluster-name my-aks \
+  --name userpool --kubernetes-version <new-version>
 ```
 
 ---
@@ -80,17 +78,17 @@ aws eks describe-nodegroup --cluster-name <cluster> \
 - **Services**:
   - `ClusterIP` (default): Internal cluster IP only.
   - `NodePort`: Exposes static port (`30000-32767`) on every node IP.
-  - `LoadBalancer`: Provisions cloud LB (AWS NLB/ALB).
+  - `LoadBalancer`: Provisions cloud LB (Azure Standard Load Balancer).
   - `ExternalName`: CNAME alias to an external DNS name.
-- **Ingress**: Layer-7 HTTP/HTTPS routing, TLS termination, and host/path rules via an Ingress Controller (NGINX, AWS ALB, Traefik).
-- **Pod Communication**: Pod-to-pod via flat cluster CNI IPs, or via Service VIP + CoreDNS (`<svc>.<ns>.svc.cluster.local`).
+- **Ingress**: Layer-7 HTTP/HTTPS routing, TLS termination, and host/path rules via an Ingress Controller (NGINX, Azure Application Gateway for Containers / AGIC, Traefik).
+- **Pod Communication**: Pod-to-pod via flat cluster CNI IPs (e.g., Azure CNI Overlay), or via Service VIP + CoreDNS (`<svc>.<ns>.svc.cluster.local`).
 - **Security**:
   - **Pod Security Standards (PSS)** (replaces removed PodSecurityPolicy in K8s 1.25+): `privileged`, `baseline`, `restricted` enforced per namespace.
-  - **Microservices Security**: mTLS/TLS in transit, OAuth2/JWT at API Gateway, `NetworkPolicy` for pod-to-pod firewalling, RBAC, centralized audit logs.
+  - **Microservices Security**: mTLS/TLS in transit, Entra ID OAuth2/JWT at Azure APIM, `NetworkPolicy` (Cilium/Azure NPM) for pod-to-pod firewalling, RBAC, centralized audit logs.
 - **Traffic & Scaling**:
-  - **HPA** (scales pods on CPU/memory/custom metrics) + **Cluster Autoscaler / Karpenter** (scales nodes) + `requests`/`limits` + `ResourceQuota`.
-- **Stateless vs Stateful**: Stateless services hold no request state (easy horizontal scaling); Stateful services persist data (`StatefulSet` + PVCs).
-- **Choreography vs Orchestration**: Choreography is decentralized event-driven communication; Orchestration uses a central controller (like Kubernetes or Temporal).
+  - **HPA** (scales pods on CPU/memory/custom metrics) + **Cluster Autoscaler / Node Autoprovisioning (Karpenter on AKS)** (scales nodes) + `requests`/`limits` + `ResourceQuota`.
+- **Stateless vs Stateful**: Stateless services hold no request state (easy horizontal scaling); Stateful services persist data (`StatefulSet` + Azure Disk/Files PVCs).
+- **Choreography vs Orchestration**: Choreography is decentralized event-driven communication; Orchestration uses a central controller (like Kubernetes or Durable Functions).
 - **Blue/Green Deployment**: Two identical prod environments; test idle Green, then switch Service/Ingress traffic from Blue to Green for zero-downtime release.
 - **Domain Events & API Versioning**: Domain events decouple microservices asynchronously; API versioning (`/v1`, headers) preserves backward compatibility.
-- **Backup Strategy**: Snapshot `etcd` (`etcdctl snapshot save`), back up cluster manifests + PVs with **Velero**, store off-cluster (e.g., S3), and regularly test DR restores.
+- **Backup Strategy**: Use **Azure Backup for AKS** or **Velero** to back up cluster manifests + persistent volumes to **Azure Blob Storage** (Microsoft manages control-plane `etcd`), and regularly test DR restores.

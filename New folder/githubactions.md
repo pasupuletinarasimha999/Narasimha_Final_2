@@ -131,17 +131,18 @@ jobs:
           cache: 'npm'          # built-in npm cache (or use actions/cache@v4)
       - run: npm ci && npm test
 
-  aws-oidc-deploy:
+  azure-oidc-deploy:
     runs-on: ubuntu-latest
     permissions:
       id-token: write
       contents: read
     steps:
-      - uses: aws-actions/configure-aws-credentials@v4
+      - uses: azure/login@v2
         with:
-          role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
-          aws-region: us-east-1
-      - run: aws sts get-caller-identity
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+      - run: az account show
 ```
 
 ### Explicit `actions/cache@v4` & Custom `container`
@@ -195,7 +196,7 @@ jobs:
 
 ---
 
-## 6. Self-Hosted Runners & EKS (ARC)
+## 6. Self-Hosted Runners & AKS (ARC)
 
 ### Linux VM Runner
 
@@ -207,7 +208,7 @@ tar xzf ./actions-runner-linux-x64.tar.gz
 ./run.sh
 ```
 
-### Actions Runner Controller (ARC) on EKS
+### Actions Runner Controller (ARC) on AKS
 
 ```bash
 kubectl create namespace arc-systems
