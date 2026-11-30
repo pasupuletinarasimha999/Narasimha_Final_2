@@ -1,0 +1,38 @@
+# ApplicationSet auto-generates one Argo CD Application per service for the
+# dev environment. Add a new service folder under apps/<svc>/overlays/dev/
+# and an Application is created automatically — no manual ArgoCD wiring.
+
+apiVersion: argoproj.io/v1alpha1
+kind: ApplicationSet
+metadata:
+  name: services-dev
+  namespace: argocd
+spec:
+  generators:
+    - git:
+        repoURL: https://github.com/myorg/gitops
+        revision: HEAD
+        directories:
+          - path: apps/*/overlays/dev
+  template:
+    metadata:
+      # path[1] is the service name (e.g. "service-a")
+      name: '{{path[1]}}-dev'
+      labels:
+        environment: dev
+        service: '{{path[1]}}'
+    spec:
+      project: dev
+      source:
+        repoURL: https://github.com/myorg/gitops
+        targetRevision: HEAD
+        path: '{{path}}'
+      destination:
+        server: https://kubernetes.default.svc
+        namespace: dev
+      syncPolicy:
+        automated:
+          prune: true
+          selfHeal: true
+        syncOptions:
+          - CreateNamespace=true

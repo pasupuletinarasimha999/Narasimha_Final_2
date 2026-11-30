@@ -1,0 +1,178 @@
+# Reusable workflow: shared CI pipeline for all microservices.
+#
+# Invoked from each service repo's ci.yml via:
+#   uses: myorg/platform-workflows/.github/workflows/build-and-promote.yml@v1
+#
+# Flow:
+#   checkout -> npm build/test -> Snyk -> Checkov -> Docker build
+#   -> Trivy scan -> push to ACR -> open PR to GitOps repo updating
+#      dev overlay with the new image digest.
+
+name: Reusable Build & Promote
+
+on:
+  workflow_call:
+    inputs:
+      service-name:
+        description: 'Name of the microservice (matches folder in gitops repo)'
+        required: true
+        type: string
+      dockerfile-path:
+        description: 'Path to Dockerfile in caller repo'
+        required: false
+        type: string
+        default: './Dockerfile'
+      node-version:
+        required: false
+        type: string
+        default: '20'
+    secrets:
+      AZURE_CLIENT_ID:      { required: true }
+      AZURE_TENANT_ID:      { required: true }
+      AZURE_SUBSCRIPTION_ID:{ required: true }
+      SNYK_TOKEN:           { required: true }
+      GITOPS_PAT:           { required: true }   # PAT with write access to the gitops repo
+
+env:
+  ACR_NAME: mycompanyacr                            # change to your ACR
+  GITOPS_REPO: myorg/gitops                         # change to your gitops repo
+
+jobs:
+  build:
+    name: Build, Scan, and Promote to Dev
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write              # OIDC federation to Azure
+      security-events: write       # SARIF upload to GitHub Security tab
+    outputs:
+      image-digest: ${{ steps.push.outputs.digest }}
+      image-ref:    ${{ steps.push.outputs.image-ref }}
+    steps:
+      - name: Checkout service code
+        uses: actions/checkout@v4
+
+      # ── 1. Build & test
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ inputs.node-version }}
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run tests
+        run: npm test --if-present
+
+      - name: Build app
+        run: npm run build --if-present
+
+      # ── 2. Dependency vulnerability scan
+      - name: Snyk dependency scan
+        uses: snyk/actions/node@master
+        env:
+          SNYK_TOKEN: ${{ secrets.SNYK_TOKEN }}
+        with:
+          args: --severity-threshold=high --fail-on=upgradable
+
+      # ── 3. Dockerfile static scan
+      - name: Checkov Dockerfile scan
+        uses: bridgecrewio/checkov-action@master
+        with:
+          file: ${{ inputs.dockerfile-path }}
+          framework: dockerfile
+          soft_fail: false
+          quiet: true
+
+      # ── 4. Authenticate to Azure (OIDC, no static creds)
+      - name: Azure login
+        uses: azure/login@v2
+        with:
+          client-id:       ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id:       ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      - name: ACR login
+        run: az acr login --name ${{ env.ACR_NAME }}
+
+      # ── 5. Build image (loaded locally so Trivy can scan before push)
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build Docker image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ${{ inputs.dockerfile-path }}
+          tags: ${{ env.ACR_NAME }}.azurecr.io/${{ inputs.service-name }}:${{ github.sha }}
+          load: true
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      # ── 6. Container image vulnerability scan
+      - name: Trivy image scan
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          image-ref: ${{ env.ACR_NAME }}.azurecr.io/${{ inputs.service-name }}:${{ github.sha }}
+          severity: CRITICAL,HIGH
+          exit-code: '1'
+          ignore-unfixed: true
+          format: sarif
+          output: trivy-results.sarif
+
+      - name: Upload Trivy SARIF to GitHub Security
+        uses: github/codeql-action/upload-sarif@v3
+        if: always()
+        with:
+          sarif_file: trivy-results.sarif
+          category: trivy-${{ inputs.service-name }}
+
+      # ── 7. Push to ACR + capture immutable digest
+      - name: Push to ACR
+        id: push
+        run: |
+          IMAGE="${{ env.ACR_NAME }}.azurecr.io/${{ inputs.service-name }}:${{ github.sha }}"
+          docker push "$IMAGE"
+          DIGEST=$(docker inspect --format='{{index .RepoDigests 0}}' "$IMAGE" | cut -d'@' -f2)
+          echo "digest=${DIGEST}" >> $GITHUB_OUTPUT
+          echo "image-ref=${{ env.ACR_NAME }}.azurecr.io/${{ inputs.service-name }}@${DIGEST}" >> $GITHUB_OUTPUT
+          echo "Pushed ${{ env.ACR_NAME }}.azurecr.io/${{ inputs.service-name }}@${DIGEST}"
+
+      # ── 8. Update gitops repo: dev overlay -> new digest
+      - name: Checkout GitOps repo
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ env.GITOPS_REPO }}
+          token: ${{ secrets.GITOPS_PAT }}
+          path: gitops
+
+      - name: Install kustomize
+        run: |
+          curl -s "https://raw.githubusercontent.com/kubernetes-sigs/kustomize/master/hack/install_kustomize.sh" | bash
+          sudo mv kustomize /usr/local/bin/
+
+      - name: Update dev overlay with new digest
+        working-directory: gitops/apps/${{ inputs.service-name }}/overlays/dev
+        run: |
+          kustomize edit set image \
+            app=${{ env.ACR_NAME }}.azurecr.io/${{ inputs.service-name }}@${{ steps.push.outputs.digest }}
+
+      - name: Open PR to gitops repo
+        working-directory: gitops
+        env:
+          GH_TOKEN: ${{ secrets.GITOPS_PAT }}
+        run: |
+          BRANCH="auto/${{ inputs.service-name }}-${{ github.sha }}"
+          git config user.name  "ci-bot"
+          git config user.email "ci-bot@users.noreply.github.com"
+          git checkout -b "$BRANCH"
+          git add apps/${{ inputs.service-name }}/overlays/dev/kustomization.yaml
+          git commit -m "chore(${{ inputs.service-name }}): deploy ${{ github.sha }} to dev"
+          git push -u origin "$BRANCH"
+          gh pr create \
+            --title "deploy ${{ inputs.service-name }} ${{ github.sha }} to dev" \
+            --body  "Auto-generated by CI from ${{ github.repository }}@${{ github.sha }}" \
+            --base  main \
+            --head  "$BRANCH" \
+            --label "auto-merge,dev-deploy"

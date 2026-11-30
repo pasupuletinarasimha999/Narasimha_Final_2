@@ -1,0 +1,28 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+namespace: dev
+
+resources:
+  - ../../base
+
+patches:
+  - path: replicas-patch.yaml
+    target:
+      kind: Deployment
+      name: service-a
+
+# This digest is *updated by CI* (build-and-promote.yml) whenever a new
+# image is pushed for service-a. Argo CD then picks up the diff and rolls
+# it out to AKS-dev.
+images:
+  - name: app
+    newName: mycompanyacr.azurecr.io/service-a
+    digest: sha256:0000000000000000000000000000000000000000000000000000000000000000
+
+configMapGenerator:
+  - name: service-a-config
+    literals:
+      - LOG_LEVEL=debug
+      - API_URL=https://api-dev.example.com
+      - FEATURE_FLAGS_URL=https://flags-dev.example.com

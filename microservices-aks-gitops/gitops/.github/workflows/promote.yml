@@ -1,0 +1,81 @@
+# Promotion workflow.
+#
+# Run this manually from the gitops repo's Actions tab to promote a service
+# from dev -> staging, or staging -> prod. It copies the image digest from
+# the source overlay into the target overlay, commits, and pushes.
+#
+# Argo CD picks up the change and rolls it out.
+
+name: Promote Service
+
+on:
+  workflow_dispatch:
+    inputs:
+      service:
+        description: 'Service name (folder under apps/)'
+        required: true
+        type: string
+      from:
+        description: 'Source environment'
+        required: true
+        type: choice
+        options: [dev, staging]
+      to:
+        description: 'Target environment'
+        required: true
+        type: choice
+        options: [staging, prod]
+
+jobs:
+  promote:
+    name: Promote ${{ inputs.service }} ${{ inputs.from }} -> ${{ inputs.to }}
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.to }}   # GitHub Environment enforces approvals for prod
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - name: Checkout gitops repo
+        uses: actions/checkout@v4
+
+      - name: Install yq + kustomize
+        run: |
+          sudo wget -qO /usr/local/bin/yq https://github.com/mikefarah/yq/releases/latest/download/yq_linux_amd64
+          sudo chmod +x /usr/local/bin/yq
+          curl -s "https://raw.githubusercontent.com/kubernetes-sigs/kustomize/master/hack/install_kustomize.sh" | bash
+          sudo mv kustomize /usr/local/bin/
+
+      - name: Extract digest from source overlay
+        id: source
+        run: |
+          SRC="apps/${{ inputs.service }}/overlays/${{ inputs.from }}/kustomization.yaml"
+          DIGEST=$(yq '.images[0].digest' "$SRC")
+          if [ -z "$DIGEST" ] || [ "$DIGEST" = "null" ]; then
+            echo "::error::No digest found in $SRC"
+            exit 1
+          fi
+          echo "digest=$DIGEST" >> $GITHUB_OUTPUT
+          echo "Promoting digest: $DIGEST"
+
+      - name: Update target overlay with promoted digest
+        working-directory: apps/${{ inputs.service }}/overlays/${{ inputs.to }}
+        run: |
+          kustomize edit set image \
+            app=mycompanyacr.azurecr.io/${{ inputs.service }}@${{ steps.source.outputs.digest }}
+
+      - name: Commit and push
+        run: |
+          git config user.name  "promote-bot"
+          git config user.email "promote-bot@users.noreply.github.com"
+          BRANCH="promote/${{ inputs.service }}-${{ inputs.from }}-to-${{ inputs.to }}-${{ github.run_id }}"
+          git checkout -b "$BRANCH"
+          git add apps/${{ inputs.service }}/overlays/${{ inputs.to }}/kustomization.yaml
+          git commit -m "promote(${{ inputs.service }}): ${{ inputs.from }} -> ${{ inputs.to }} [${{ steps.source.outputs.digest }}]"
+          git push -u origin "$BRANCH"
+          gh pr create \
+            --title "promote ${{ inputs.service }} ${{ inputs.from }} -> ${{ inputs.to }}" \
+            --body  "Promotes digest \`${{ steps.source.outputs.digest }}\` from ${{ inputs.from }} to ${{ inputs.to }}." \
+            --base  main \
+            --head  "$BRANCH"
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

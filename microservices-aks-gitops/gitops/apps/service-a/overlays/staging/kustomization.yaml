@@ -1,0 +1,27 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+namespace: staging
+
+resources:
+  - ../../base
+
+patches:
+  - path: replicas-patch.yaml
+    target:
+      kind: Deployment
+      name: service-a
+
+# Updated by the promotion workflow when staging is promoted from dev.
+# The exact same digest that ran in dev runs here — never a rebuild.
+images:
+  - name: app
+    newName: mycompanyacr.azurecr.io/service-a
+    digest: sha256:0000000000000000000000000000000000000000000000000000000000000000
+
+configMapGenerator:
+  - name: service-a-config
+    literals:
+      - LOG_LEVEL=info
+      - API_URL=https://api-staging.example.com
+      - FEATURE_FLAGS_URL=https://flags-staging.example.com

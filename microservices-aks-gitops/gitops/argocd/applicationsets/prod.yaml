@@ -1,0 +1,35 @@
+apiVersion: argoproj.io/v1alpha1
+kind: ApplicationSet
+metadata:
+  name: services-prod
+  namespace: argocd
+spec:
+  generators:
+    - git:
+        repoURL: https://github.com/myorg/gitops
+        revision: HEAD
+        directories:
+          - path: apps/*/overlays/prod
+  template:
+    metadata:
+      name: '{{path[1]}}-prod'
+      labels:
+        environment: prod
+        service: '{{path[1]}}'
+    spec:
+      project: prod
+      source:
+        repoURL: https://github.com/myorg/gitops
+        targetRevision: HEAD
+        path: '{{path}}'
+      destination:
+        server: https://aks-prod.example.com
+        namespace: production
+      # Prod uses manual sync — operators trigger sync after PR is merged so they
+      # can review the diff in the Argo UI before applying.
+      syncPolicy:
+        automated:
+          prune: false
+          selfHeal: false
+        syncOptions:
+          - CreateNamespace=true

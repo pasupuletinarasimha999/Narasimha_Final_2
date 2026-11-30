@@ -1,0 +1,13 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+resources:
+  - deployment.yaml
+  - service.yaml
+
+# Overlays will pin a specific digest. The placeholder image name "app" in the
+# Deployment is replaced by overlays using:
+#   kustomize edit set image app=mycompanyacr.azurecr.io/service-a@sha256:...
+images:
+  - name: app
+    newName: mycompanyacr.azurecr.io/service-a

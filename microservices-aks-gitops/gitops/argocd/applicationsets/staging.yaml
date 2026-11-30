@@ -1,0 +1,33 @@
+apiVersion: argoproj.io/v1alpha1
+kind: ApplicationSet
+metadata:
+  name: services-staging
+  namespace: argocd
+spec:
+  generators:
+    - git:
+        repoURL: https://github.com/myorg/gitops
+        revision: HEAD
+        directories:
+          - path: apps/*/overlays/staging
+  template:
+    metadata:
+      name: '{{path[1]}}-staging'
+      labels:
+        environment: staging
+        service: '{{path[1]}}'
+    spec:
+      project: staging
+      source:
+        repoURL: https://github.com/myorg/gitops
+        targetRevision: HEAD
+        path: '{{path}}'
+      destination:
+        server: https://aks-staging.example.com
+        namespace: staging
+      syncPolicy:
+        automated:
+          prune: true
+          selfHeal: true
+        syncOptions:
+          - CreateNamespace=true

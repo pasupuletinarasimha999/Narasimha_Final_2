@@ -1,0 +1,18 @@
+apiVersion: argoproj.io/v1alpha1
+kind: AppProject
+metadata:
+  name: staging
+  namespace: argocd
+spec:
+  description: All microservices deployed to the staging cluster
+  sourceRepos:
+    - https://github.com/myorg/gitops
+  destinations:
+    - server: https://aks-staging.example.com      # registered cluster URL
+      namespace: staging
+  clusterResourceWhitelist:
+    - group: '*'
+      kind: '*'
+  namespaceResourceWhitelist:
+    - group: '*'
+      kind: '*'

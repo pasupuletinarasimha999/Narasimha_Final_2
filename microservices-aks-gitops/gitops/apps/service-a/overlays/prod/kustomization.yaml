@@ -1,0 +1,27 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+namespace: production
+
+resources:
+  - ../../base
+
+patches:
+  - path: replicas-patch.yaml
+    target:
+      kind: Deployment
+      name: service-a
+
+# Updated by the promotion workflow when prod is promoted from staging.
+# Prod runs the SAME digest that was tested in dev and soaked in staging.
+images:
+  - name: app
+    newName: mycompanyacr.azurecr.io/service-a
+    digest: sha256:0000000000000000000000000000000000000000000000000000000000000000
+
+configMapGenerator:
+  - name: service-a-config
+    literals:
+      - LOG_LEVEL=warn
+      - API_URL=https://api.example.com
+      - FEATURE_FLAGS_URL=https://flags.example.com

@@ -1,0 +1,18 @@
+apiVersion: argoproj.io/v1alpha1
+kind: AppProject
+metadata:
+  name: dev
+  namespace: argocd
+spec:
+  description: All microservices deployed to the dev cluster
+  sourceRepos:
+    - https://github.com/myorg/gitops
+  destinations:
+    - server: https://kubernetes.default.svc       # in-cluster Argo serving dev
+      namespace: dev
+  clusterResourceWhitelist:
+    - group: '*'
+      kind: '*'
+  namespaceResourceWhitelist:
+    - group: '*'
+      kind: '*'

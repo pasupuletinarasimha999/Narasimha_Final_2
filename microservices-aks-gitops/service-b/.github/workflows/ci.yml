@@ -1,0 +1,18 @@
+# Caller workflow for service-b.
+# All actual pipeline logic lives in myorg/platform-workflows.
+# This file is the *trigger* and only specifies what is unique to this service.
+
+name: CI
+
+on:
+  push:
+    branches: [main, develop]
+  pull_request:
+    branches: [main]
+
+jobs:
+  build-and-deploy:
+    uses: myorg/platform-workflows/.github/workflows/build-and-promote.yml@v1
+    with:
+      service-name: service-b
+    secrets: inherit

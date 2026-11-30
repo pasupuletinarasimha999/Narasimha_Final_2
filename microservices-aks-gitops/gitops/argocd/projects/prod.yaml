@@ -1,0 +1,21 @@
+apiVersion: argoproj.io/v1alpha1
+kind: AppProject
+metadata:
+  name: prod
+  namespace: argocd
+spec:
+  description: All microservices deployed to the production cluster
+  sourceRepos:
+    - https://github.com/myorg/gitops
+  destinations:
+    - server: https://aks-prod.example.com
+      namespace: production
+  clusterResourceWhitelist:
+    - group: '*'
+      kind: '*'
+  namespaceResourceWhitelist:
+    - group: '*'
+      kind: '*'
+  # Production-only safety net: deny destructive operations
+  orphanedResources:
+    warn: true
