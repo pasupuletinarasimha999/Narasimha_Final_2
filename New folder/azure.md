@@ -86,7 +86,7 @@ Crisp reference covering Azure networking, compute, storage, databases, CI/CD, D
 
 `DNS Resolution -> Azure Front Door / App Gateway -> APIM Gateway -> AKS Ingress / Istio -> Backend Pod -> Response`
 
-### APIM Policy Snippet (JWT Validation + Rate Limit)
+### APIM Policy Snippet (JWT Validation + RateLimit)
 
 ```xml
 <policies>
