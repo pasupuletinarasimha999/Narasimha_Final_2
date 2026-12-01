@@ -1212,6 +1212,7 @@ spec:
         name: http
         protocol: HTTP
       hosts: [web.example.com]
+
 ---
 apiVersion: networking.istio.io/v1
 kind: VirtualService
@@ -1224,12 +1225,31 @@ spec:
   http:
     - match:
         - uri:
+            prefix: /orders
+      route:
+        - destination:
+            host: orders.prod.svc.cluster.local
+            port:
+              number: 80
+
+    - match:
+        - uri:
+            prefix: /payment
+      route:
+        - destination:
+            host: payment.prod.svc.cluster.local
+            port:
+              number: 80
+
+    - match:
+        - uri:
             prefix: /
       route:
         - destination:
             host: web.prod.svc.cluster.local
             port:
               number: 80
+
 ---
 apiVersion: security.istio.io/v1
 kind: PeerAuthentication
@@ -1239,6 +1259,7 @@ metadata:
 spec:
   mtls:
     mode: STRICT
+
 ---
 apiVersion: networking.istio.io/v1
 kind: DestinationRule
@@ -1247,6 +1268,30 @@ metadata:
   namespace: prod
 spec:
   host: web.prod.svc.cluster.local
+  trafficPolicy:
+    tls:
+      mode: ISTIO_MUTUAL
+
+---
+apiVersion: networking.istio.io/v1
+kind: DestinationRule
+metadata:
+  name: orders-mtls
+  namespace: prod
+spec:
+  host: orders.prod.svc.cluster.local
+  trafficPolicy:
+    tls:
+      mode: ISTIO_MUTUAL
+
+---
+apiVersion: networking.istio.io/v1
+kind: DestinationRule
+metadata:
+  name: payment-mtls
+  namespace: prod
+spec:
+  host: payment.prod.svc.cluster.local
   trafficPolicy:
     tls:
       mode: ISTIO_MUTUAL
