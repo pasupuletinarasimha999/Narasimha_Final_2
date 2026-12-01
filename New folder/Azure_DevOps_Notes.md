@@ -9,7 +9,7 @@
 ## 0. The Memory Picture (one look = whole Azure DevOps)
 
 ```
- ORGANIZATION  (dev.azure.com/WBA)  ── backed by Entra ID tenant, billing, users, access levels
+ ORGANIZATION  (dev.azure.com/WBA )  ── backed by Entra ID tenant, billing, users, access levels
  │
  ├── PROJECT  (WAF)  ── one security + settings boundary
  │    │
