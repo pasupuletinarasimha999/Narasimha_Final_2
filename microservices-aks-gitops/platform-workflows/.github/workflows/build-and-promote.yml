@@ -18,6 +18,9 @@
 # C	concurrency:	Cancels old runs of the same branch
 # J	jobs:	The actual work
 
+# "My JOBS have a NAME, it RUNS-ON Ubuntu in the prod ENVIRONMENT, gives OUTPUTS after STEPS, and each step has a NAME, USES an action WITH inputs, or just RUNs a command."
+
+
 name: Reusable Build & Promote
 
 on:
