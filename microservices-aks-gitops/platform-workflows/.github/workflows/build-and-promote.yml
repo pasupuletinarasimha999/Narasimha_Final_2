@@ -8,6 +8,16 @@
 #   -> Trivy scan -> push to ACR -> open PR to GitOps repo updating
 #      dev overlay with the new image digest.
 
+
+# Shortcut 1: Top-level keys → "NOPE-CJ"
+
+# N	name:	Workflow name
+# O	on:	Trigger: push, pull_request, workflow_dispatch or workflow_call
+# P	permissions:	contents: read and id-token: write (needed for OIDC)
+# E	env:	Global variables
+# C	concurrency:	Cancels old runs of the same branch
+# J	jobs:	The actual work
+
 name: Reusable Build & Promote
 
 on:
