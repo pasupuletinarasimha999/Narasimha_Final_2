@@ -1739,6 +1739,18 @@ stages:
 
 **Which pipelines:**
 
+1. The top-level order: "Please Trigger Real Village Stages"
+Letter	Key	Meaning
+P	parameters	Inputs (mainly in templates)
+T	trigger	Which branch starts the run
+R	resources	Other repos or pipelines to use
+V	variables	Values and variable groups
+S	stages	The work itself
+
+
+
+
+
 > **"Vivid rides the Web, ICP and HD ride the Helm."**
 
 - **Web App (Vivid ×2):** `vivid-dashboard-service` (Python only) and `waf-vivid-dashboard` (Angular + Python, branch picks prod/nprod).
