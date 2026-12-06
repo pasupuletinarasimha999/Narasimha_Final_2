@@ -1,12 +1,5 @@
 # Azure DevOps Pipelines — Interview & Memory Handbook
 
-> **WAF project | Azure Web App + AKS | CI/CD, authentication, security and troubleshooting**  
-> Study order: **Memory map → Authentication → YAML → Project examples → Interview scenarios**
-
-This handbook condenses the four pipelines in `WAF-Pipelines-WebApp-and-AKS.md` (source dated 5 December 2026). The project facts below come from that file. Explanations, simplified YAML and recommended improvements are interview preparation, not claims that the changes were implemented. The snippets are learning skeletons, not drop-in replacements for production pipelines.
-
----
-
 ## 1. One-page memory map — revise before every interview
 
 ```text
@@ -34,11 +27,6 @@ This handbook condenses the four pipelines in `WAF-Pipelines-WebApp-and-AKS.md` 
                      AzureWebApp  helm upgrade --install
                          │           │
                        /health    kubectl rollout status
-
-### 30-second project answer
-
-> In the WAF project, we have two App Service pipelines and two AKS pipelines. The App Service pipelines build Python or Angular plus FastAPI, publish a ZIP and deploy using an Azure Resource Manager service connection. The AKS pipelines use shared Java and Node templates, build and push Docker images and Helm charts to ACR, then deploy using Helm. Azure DevOps uses its job token for Git operations and Azure service connections for Azure access. For AKS, we retrieve the kubeconfig and use kubelogin with Azure CLI authentication. We verify Web Apps using health checks and AKS deployments using rollout status. Deployment environments provide a place to configure approvals and track releases.
-
 ---
 
 **Repository pattern:** Java and Node pipelines import `dev-ci-cd-template.yml` and `node-dev-ci-cd-template.yml` respectively from `waf-order-hub-infra`, under `rpu-nprod-waf/pipelines/` on `develop`. Both read `waf-mfs-dev-01-infrastructure` variable group. The Node caller overrides the ACR and namespace.
@@ -69,34 +57,6 @@ ARM or target service validates token and authorizes the action
            ↓
 Script runs with the resulting CLI session
 ```
-
-- `azureSubscription` means **service connection name**, not subscription ID.
-- `scriptType: bash` selects the shell; `scriptLocation: inlineScript` selects script source; `inlineScript: |` starts a multiline YAML string. Use `scriptPath` for a checked-in script instead.
-- No manual `az login` is normally required within this task. A plain Bash task does not automatically receive the Azure CLI task's session. Keep dependent Azure commands within that task or authenticate each Azure task separately.
-- `addSpnToEnvironment: true` can expose `servicePrincipalId`, `tenantId`, and either `servicePrincipalKey` or `idToken` to the script for applicable connection types. These are sensitive credentials; never log them. Most Azure CLI commands do not need this option.
-
-**How to create a WIF service connection from scratch — remember I-D-F-R-V-A**
-
-1. **Identity:** Azure portal → App registrations → New registration, or Managed Identities → Create UAMI. Copy client ID and tenant ID.
-2. **Draft:** ADO → Project settings → Service connections → New → Azure Resource Manager → manual app registration/managed identity + WIF → enter identity details, scope and connection name; keep as draft.
-3. **Federate:** copy issuer and subject from ADO. App registration → Certificates & secrets → Federated credentials, or UAMI → Federated credentials → add trust using exact values.
-4. **Role:** Azure resource/RG → Access control (IAM) → Add role assignment → assign least-privilege role to identity.
-5. **Verify:** return to ADO → finish setup → verify and save.
-6. **Authorize:** allow the required pipeline to use this connection; configure approvals/checks separately when needed.
-
-Automatic app registration + WIF setup can create the identity and federation when the operator has suitable permissions. Subscription Owner alone does not necessarily grant Entra app-registration permissions. WIF removes secret rotation, not the need for restricted RBAC and approvals.
-
-### 3.6 ACR + AKS: three independent authorization gates
-
-```text
-Pipeline identity ── az acr login ──→ ACR: image/chart push + chart pull
-Pipeline identity ── get-credentials ─→ ARM: retrieve cluster user kubeconfig
-Pipeline identity ── kubelogin ───────→ AKS API: deploy resources (RBAC)
-AKS kubelet identity ─────────────────→ ACR: pull container image at runtime
-```
-
-`az aks get-credentials` obtains kubeconfig; it does not grant deploy permission. `kubelogin convert-kubeconfig -l azurecli` configures token acquisition through the active CLI context for an Entra-integrated AKS cluster. Azure RBAC for Kubernetes authorization or native K8s RBAC checks the actual requested resource action. Helm additionally needs permissions for its release storage (normally Secrets). `az acr login` authenticates the agent, **not the AKS node**. For ABAC-enabled registries, use explicit repository-reader assignment instead of `--attach-acr`. [Kubelogin](https://learn.microsoft.com/en-us/azure/aks/kubelogin-authentication) · [ACR integration](https://learn.microsoft.com/en-us/azure/aks/cluster-container-registry-integration)
-
 ---
 
 ## 4. YAML skeleton — write it from memory
@@ -214,6 +174,14 @@ stages:
 | `$(Build.BuildNumber)` | Display/build number; may be customized |
 | `$(Build.SourceBranch)` | Full branch ref (e.g. `refs/heads/feature/test`) |
 | `$(Build.SourceVersion)` | Commit SHA |
+---
+| Folder | Variable | Purpose |
+| --- | --- | --- |
+| `.../work/1` | `$(Pipeline.Workspace)` | Job root folder |
+| `.../work/1/s` | `$(Build.SourcesDirectory)` | Checked-out source code |
+| `.../work/1/b` | `$(Build.BinariesDirectory)` | Build outputs |
+| `.../work/1/a` | `$(Build.ArtifactStagingDirectory)` | Files staged to publish as artifacts |
+
 ---
 ## 5. Web App deployment — Zip, Set, Ship, Check
 
