@@ -31,7 +31,7 @@
 
 **Repository pattern:** Java and Node pipelines import `dev-ci-cd-template.yml` and `node-dev-ci-cd-template.yml` respectively from `waf-order-hub-infra`, under `rpu-nprod-waf/pipelines/` on `develop`. Both read `waf-mfs-dev-01-infrastructure` variable group. The Node caller overrides the ACR and namespace.
 
-### 3.2 What happens when `AzureCLI@2` runs?
+### 3.2 What happens when `AzureCLI@2` runs ?
 
 ```yaml
 - task: AzureCLI@2

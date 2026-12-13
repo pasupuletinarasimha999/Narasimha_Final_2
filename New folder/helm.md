@@ -7,7 +7,7 @@ Kubernetes package manager using versioned **charts** and Go templates.
 ## 1. Essential CLI Commands
 
 ```bash
-# Repositories
+## Repositories
 helm repo add bitnami https://charts.bitnami.com/bitnami
 helm repo update
 helm repo list

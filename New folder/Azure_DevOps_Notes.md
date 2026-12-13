@@ -176,7 +176,7 @@ hotfix/*  ── from master ──► master + develop
 - Team also has an `rxf-gitflow-release` pipeline: **SimulateRelease** (dry run) → **Release** (creates release branch/tag).
 
 ### 4.3 Branch policies (protect `master` / `develop`)
-Repos → **Branches** → (branch) ⋯ → **Branch policies**
+Repos → **Branches** → (branch ) ⋯ → **Branch policies**
 | Policy | Typical value |
 |---|---|
 | **Require a minimum number of reviewers** | 1–2, *allow requestors to approve* = No, *reset votes on new push* |
