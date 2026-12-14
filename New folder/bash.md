@@ -126,9 +126,9 @@ EOF
 ```bash
 sed 's/old/new/' file.txt                        # replace first match per line
 sed 's/old/new/g' file.txt                       # replace all matches globally
-sed -i 's/old/new/g' file.txt                    # edit file in-place
+sed -i 's/old/new/g' file.txt                    # edit file in-place, -i to save the file
 sed '/pattern/d' file.txt                        # delete matching lines
-sed -n '/pattern/p' file.txt                     # print only matching lines
+sed -n '/pattern/p' file.txt                     # print only matching lines, sed by default print the line to supress that we use -n
 sed '1d' file.txt                                # delete first line
 sed '$d' file.txt                                # delete last line
 sed '5,10d' file.txt                             # delete line range 5..10
@@ -139,7 +139,18 @@ sed '/start/,/end/s/old/new/g' file.txt          # replace between two patterns
 sed 's/ \+/ /g' file.txt                         # collapse multiple spaces
 sed -e 's/a/b/g' -e 's/c/d/g' file.txt           # multiple expressions
 ```
-
+```bash
+Letter	English word	Purpose
+s	Substitute	Replace text
+d	Delete	Delete lines
+p	Print	Print lines
+i	Insert	Insert before a line
+a	Append	Add after a line
+g	Global	Replace all matches in a line
+-i	In-place	Modify original file
+-n	No automatic printing	Suppress default output
+-e	Expression	Specify an editing expression
+```
 ---
 
 ## 6. `awk` (Pattern Scanning & Column Processing)

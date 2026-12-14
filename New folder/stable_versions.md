@@ -4,12 +4,12 @@ Recorded baseline tool versions from project notes (verify current releases befo
 
 | Tool | Recorded Version | Check Installed Version |
 | :--- | :--- | :--- |
-| **Azure Kubernetes Service (AKS)** | `1.29` | `az aks show -g <rg> -n <cluster> --query kubernetesVersion -o tsv` |
-| **Terraform** | `1.9.2` | `terraform version` |
+| **Azure Kubernetes Service (AKS)** | `1.36` | `az aks show -g <rg> -n <cluster> --query kubernetesVersion -o tsv` |
+| **Terraform** | `1.16` | `terraform version` |
 | **Helm** | `3.15.1` | `helm version --short` |
 | **Jenkins (LTS)** | `2.414.1` | `java -jar jenkins-cli.jar -s <url> version` |
 | **Maven** | `3.9.8` | `mvn -v` |
-| **Ansible** | `2.15.3` | `ansible --version` |
+| **Ansible** | `2.21` | `ansible --version` |
 
 ---
 
