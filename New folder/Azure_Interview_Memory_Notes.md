@@ -85,6 +85,16 @@
 3. App Service → Identity → User assigned → Add → select identity.
 4. SDK selects UAMI client ID when necessary. For App Service Key Vault references with UAMI, set `keyVaultReferenceIdentity` to UAMI resource ID (ARM/CLI).
 
+** Every Managed Identity creates a clinet ID and App(Tenant) ID. Azure automatically creates a corresponding Service Principal(Client ID and Principle ID) in Microsoft Entra ID.
+## Creation of Federated credentials for AKS to use.
+1. Portal → Managed Identities -> name -> Settings -> Federated Credentials
+2. Provide the Cluster Issuer URL, Namespace, Service Account 
+3. Create service account URL with annotation 
+ annotations:
+    azure.workload.identity/client-id: "<CLIENT_ID>"
+4. Assign role to principle id of the user
+
+
 **Choice shortcut:** Azure workload → MI; external CI/CD → federated SP/UAMI; legacy external app → certificate/secret SP when necessary.
 
 ## 3. Custom RBAC role
