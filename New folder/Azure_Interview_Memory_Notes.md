@@ -135,6 +135,12 @@ Then target scope → IAM → Add role assignment → custom role → member →
 
 Actual assignment can be narrower (e.g., one VM). Inherited or additional roles can still grant access. Portal/ARM JSON schema differs from the CLI file above.
 
+- **Additive:** When multiple roles are assigned to a user, their permissions are combined. Example: Reader + Contributor = Contributor permissions at the same scope.
+- **Inheritance:** Permissions assigned at a parent scope are inherited by all child scopes. Example: Reader at Subscription level provides read access to all Resource Groups and resources within it.
+- **Scope:** Permissions apply only to the assigned scope and its descendants. Example: Contributor on RG1 allows resource management in RG1 but not in RG2.
+- **Combined Example:** Reader at Subscription + Contributor at RG1 = Read access across the subscription and create, modify, and delete access within RG1.
+- **Exception:** Deny assignments can override allowed RBAC permissions, and Azure Policy can restrict resource operations.
+
 ## 4. Key Vault
 
 **Purpose:** Centralized secrets (passwords), keys (crypto operations), certificates (TLS).
