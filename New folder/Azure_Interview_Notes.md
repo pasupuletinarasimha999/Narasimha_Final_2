@@ -91,6 +91,11 @@
 - **DataActions** = data plane (read the blob or secret data)
 - **NotActions** = removes permissions from Actions (it is not a deny)
 
+- **Additive:** When multiple roles are assigned to a user, their permissions are combined. Example: Reader + Contributor = Contributor permissions at the same scope.
+- **Inheritance:** Permissions assigned at a parent scope are inherited by all child scopes. Example: Reader at Subscription level provides read access to all Resource Groups and resources within it.
+- **Scope:** Permissions apply only to the assigned scope and its descendants. Example: Contributor on RG1 allows resource management in RG1 but not in RG2.
+- **Combined Example:** Reader at Subscription + Contributor at RG1 = Read access across the subscription and create, modify, and delete access within RG1.
+- **Exception:** Deny assignments can override allowed RBAC permissions, and Azure Policy can restrict resource operations.
 ---
 
 ## 5. Key Vault
