@@ -91,11 +91,44 @@
 - **DataActions** = data plane (read the blob or secret data)
 - **NotActions** = removes permissions from Actions (it is not a deny)
 
+**RBAC Inheritance**
 - **Additive:** When multiple roles are assigned to a user, their permissions are combined. Example: Reader + Contributor = Contributor permissions at the same scope.
 - **Inheritance:** Permissions assigned at a parent scope are inherited by all child scopes. Example: Reader at Subscription level provides read access to all Resource Groups and resources within it.
 - **Scope:** Permissions apply only to the assigned scope and its descendants. Example: Contributor on RG1 allows resource management in RG1 but not in RG2.
 - **Combined Example:** Reader at Subscription + Contributor at RG1 = Read access across the subscription and create, modify, and delete access within RG1.
 - **Exception:** Deny assignments can override allowed RBAC permissions, and Azure Policy can restrict resource operations.
+
+**Owner = Manage(create/delete/update) + Assign Roles | Contributor = Manage(create/delete/update) | Reader = View**
+
+### Management Plane vs Data Plane
+
+- **Management Plane:** Controls the Azure resource itself. Example: Create a Storage Account, configure networking, change redundancy or delete the Storage Account.
+- **Management Plane Roles:** Owner, Contributor and Reader.
+- **Data Plane:** Controls access to the data stored inside an Azure resource. Example: Read, upload, modify or delete blobs.
+- **Data Plane Roles:** Storage Blob Data Reader, Storage Blob Data Contributor and Storage Blob Data Owner.
+- **Example:** A user with Owner access to a Storage Account can manage its configuration but cannot directly read blobs using Microsoft Entra authentication.
+- **Solution:** Assign Storage Blob Data Reader for read-only access or Storage Blob Data Contributor for read, write and delete access.
+- **Important:** An Owner can assign themselves a data-plane role, but Owner alone does not grant direct blob data access through Entra authentication.
+
+**Remember:** Management Plane = Manage the resource | Data Plane = Access the data inside the resource.
+
+
+### Azure RBAC Important CLI Commands
+
+| Purpose | Command |
+| --- | --- |
+| List all roles | `az role definition list` |
+| List custom roles | `az role definition list --custom-role-only true` |
+| View specific role | `az role definition list --name "Contributor"` |
+| Create custom role | `az role definition create --role-definition role.json` |
+| Update custom role | `az role definition update --role-definition role.json` |
+| Delete custom role | `az role definition delete --name "CustomRole"` |
+| List role assignments | `az role assignment list --all` |
+| Check user permissions | `az role assignment list --assignee <user-id> --all` |
+| Assign role | `az role assignment create --assignee <user-id> --role "Reader" --scope <scope>` |
+| Remove role assignment | `az role assignment delete --assignee <user-id> --role "Reader" --scope <scope>` |
+| List provider operations | `az provider operation show --namespace Microsoft.Storage` |
+| Check current identity | `az account show` |
 ---
 
 ## 5. Key Vault
