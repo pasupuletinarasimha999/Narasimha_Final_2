@@ -155,6 +155,94 @@ Azure Key Vault supports two permission models for data-plane access:
 - **Vault Access Policy (Legacy):** Uses individual access policies to grant specific permissions such as Get, List, Set and Delete.
 - **Important:** If Key Vault uses the Access Policy model, Azure RBAC data-plane roles will not authorize secret retrieval.
 
+### Secure AKS to Key Vault Integration
+
+- **Recommended Approach:** Microsoft Entra Workload Identity with Azure Key Vault Secrets Store CSI Driver.
+- **Workload Identity:** Allows AKS pods to authenticate to Azure resources without storing client secrets or passwords.
+- **OIDC Issuer:** Allows Microsoft Entra ID to validate Kubernetes service account tokens.
+- **User-Assigned Managed Identity:** Provides an Azure identity for the application running inside AKS.
+- **Federated Identity Credential:** Establishes trust between the Kubernetes Service Account and Managed Identity using Issuer, Subject and Audience.
+- **CSI Driver:** Retrieves secrets from Azure Key Vault and mounts them as files inside the pod.
+- **SecretProviderClass:** Defines the Key Vault name, identity and secrets to retrieve.
+- **RBAC:** Assign Key Vault Secrets User to the Managed Identity when the vault uses Azure RBAC.
+- **Network Security:** Use Private Endpoint and Private DNS to access Key Vault privately.
+
+  ### Implementation Steps
+
+  1. Enable AKS OIDC Issuer.
+  2. Enable AKS Workload Identity.
+  3. Enable Key Vault Secrets Store CSI Driver.
+  4. Create a User-Assigned Managed Identity.
+  5. Assign Key Vault Secrets User to the Managed Identity.
+  6. Create a Federated Identity Credential with Issuer, Subject and Audience.
+  7. Create a Kubernetes Service Account.
+  8. Annotate the Service Account with `azure.workload.identity/client-id`.
+  9. Add the pod label `azure.workload.identity/use: "true"`.
+  10. Create SecretProviderClass with Key Vault and Managed Identity details.
+  11. Configure the CSI volume and mount it inside the pod.
+  12. Validate network connectivity, DNS resolution and secret retrieval.
+
+### Azure App Service Integration with Key Vault
+
+- **Managed Identity:** Allows App Service to authenticate to Key Vault without storing credentials.
+- **RBAC:** Assign `Key Vault Secrets User` to the Managed Identity if Key Vault uses Azure RBAC.
+- **Key Vault Reference:** Allows App Service to retrieve secrets directly from Key Vault through application settings.
+- **VNet Integration:** Enables outbound private connectivity from App Service to Key Vault through a Private Endpoint.
+- **Private DNS:** Resolves the Key Vault hostname to its private IP address.
+
+  ### Implementation Steps
+
+  1. Enable System-Assigned or User-Assigned Managed Identity on App Service.
+  2. Assign Key Vault Secrets User to the Managed Identity.
+  3. Create the required secret in Key Vault.
+  4. Navigate to App Service → Settings → Environment variables.
+  5. Add an application setting with the Key Vault reference.
+  6. Configure the identity for Key Vault references if using User-Assigned Managed Identity.
+  7. Configure VNet Integration, Private Endpoint and Private DNS for private connectivity.
+  8. Validate DNS, routing and secret retrieval.
+
+  ### Example Application Setting
+
+  ```plaintext
+  Name: DB_PASSWORD
+  Value: @Microsoft.KeyVault(SecretUri=https://myvault.vault.azure.net/secrets/db-password/)
+  ```
+
+### Azure Storage Account Encryption with Customer-Managed Key (CMK)
+
+  1. Create an Azure Key Vault.
+  2. Ensure Soft Delete and Purge Protection are enabled.
+  3. Create a supported RSA or RSA-HSM encryption key.
+  4. Configure a System-Assigned or User-Assigned Managed Identity on the Storage Account.
+  5. Assign `Key Vault Crypto Service Encryption User` to the Managed Identity.
+  6. Navigate to Storage Account → Security + networking → Encryption.
+  7. Select Customer-managed keys.
+  8. Select the Key Vault, encryption key and Managed Identity.
+  9. Validate key permissions and network accessibility.
+  10. Configure a Key Vault rotation policy and automatic key version updates.
+
+### Customer-Managed Key (CMK) Rotation
+
+- **Key Rotation:** Creates a new version of an existing encryption key in Azure Key Vault.
+- **Version-Specific Reference:** Uses a specific key version. Requires manually updating the dependent service to use the new version.
+- **Versionless Reference:** References the key without specifying a version, allowing supported Azure services to automatically adopt newer versions.
+- **Rotation Policy:** Defines when Key Vault should automatically generate a new key version.
+- **Previous Key Versions:** Must remain enabled and accessible until all dependent services have successfully transitioned to the new version.
+
+### Version-Specific vs Versionless Reference
+
+| Feature | Version-Specific | Versionless |
+| --- | --- | --- |
+| Key version | Fixed version | Automatically adopts newer versions where supported |
+| Rotation adoption | Manual | Automatic |
+| Configuration update | Required | Not required |
+| Control | Higher manual control | Reduced operational overhead |
+
+### Example Key References
+
+- **Version-Specific:** `https://myvault.vault.azure.net/keys/storage-key/version123`
+- **Versionless:** `https://myvault.vault.azure.net/keys/storage-key`
+
 
 ---
 
