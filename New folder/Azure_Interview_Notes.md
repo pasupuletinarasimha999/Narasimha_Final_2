@@ -146,6 +146,16 @@
 **Stores:** Secrets, Keys, Certificates.
 **Common roles:** Key Vault Administrator, Secrets Officer, **Secrets User**, Crypto User, Certificates Officer, Reader.
 
+
+### Key Vault Permission Models
+
+Azure Key Vault supports two permission models for data-plane access:
+
+- **Azure RBAC:** Uses Azure role assignments to control access to secrets, keys and certificates. Example: Assign Key Vault Secrets User to a Managed Identity to retrieve secrets.
+- **Vault Access Policy (Legacy):** Uses individual access policies to grant specific permissions such as Get, List, Set and Delete.
+- **Important:** If Key Vault uses the Access Policy model, Azure RBAC data-plane roles will not authorize secret retrieval.
+
+
 ---
 
 ## 6. Private Endpoint – VNet to Storage (full flow)
